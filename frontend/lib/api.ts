@@ -25,6 +25,14 @@ interface ApiResponse<T> {
   item?: string
   available?: number
   required?: number
+  error_code?: string
+  can_override_balance?: boolean
+  collection_due?: {
+    id: number
+    amount: number
+    urgency?: string
+    status?: string
+  } | null
 }
 
 class ApiClient {
@@ -84,6 +92,8 @@ class ApiClient {
           item: typeof errorData.item === 'string' ? errorData.item : undefined,
           available: typeof errorData.available === 'number' ? errorData.available : undefined,
           required: typeof errorData.required === 'number' ? errorData.required : undefined,
+          error_code: typeof errorData.error_code === 'string' ? errorData.error_code : undefined,
+          can_override_balance: Boolean(errorData.can_override_balance),
         }
       }
 
@@ -102,6 +112,7 @@ class ApiClient {
         success: true,
         data: data.data || data,
         message: data.message,
+        collection_due: data.collection_due ?? null,
       }
     } catch (error) {
       // Network errors (CORS, connection refused, etc.)
@@ -508,6 +519,7 @@ export type CommerceType = 'individual' | 'press'
 export interface ClientWorkOrderContext {
   commerce_type?: CommerceType
   balance: number
+  balance_credit_limit?: number
   client_inventory: ClientInventoryItem[]
 }
 
@@ -824,7 +836,9 @@ export interface CreateWorkOrderData {
   service_option?: string | null
   sections: WorkOrderSection[]
   total?: number
-  status?: 'draft' | 'confirmed'
+  status?: 'draft' | 'confirmed' | 'pending'
+  pending_reason?: 'school_approval' | 'needs_review' | 'awaiting_files' | 'awaiting_payment' | 'insufficient_balance' | 'other'
+  pending_note?: string | null
   inventory_deduction?: InventoryDeductionPayload | null
   page_count?: number | null
   client_inventory_quantity?: number | null
@@ -923,9 +937,12 @@ export const workOrderApi = {
     return apiClient.post<WorkOrder>(`/work-orders/${id}/pending-assign`, data ?? {})
   },
 
-  /** Approve pending → confirmed. */
-  pendingApprove: async (id: number): Promise<ApiResponse<WorkOrder>> => {
-    return apiClient.post<WorkOrder>(`/work-orders/${id}/pending-approve`, {})
+  /** Approve pending → confirmed. May include balance override for accountant. */
+  pendingApprove: async (
+    id: number,
+    data?: { allow_balance_override?: boolean; override_note?: string }
+  ): Promise<ApiResponse<WorkOrder>> => {
+    return apiClient.post<WorkOrder>(`/work-orders/${id}/pending-approve`, data ?? {})
   },
 
   get: async (id: number): Promise<ApiResponse<WorkOrder>> => {

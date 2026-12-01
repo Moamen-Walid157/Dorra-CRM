@@ -96,23 +96,60 @@ function PendingCard({ row, onRemoved, onUpdated }: CardProps) {
 
   const handleApprove = useCallback(async () => {
     if (isActing) return
+    const needsOverrideConfirm = row.pending_reason === 'insufficient_balance'
+    if (needsOverrideConfirm) {
+      const ok = window.confirm(
+        'رصيد العميل غير كافٍ.\n\nسيتم اعتماد الأمر مع تجاوز الرصيد، وتسجيل المبلغ المتجاوز كمستحق تحصيل عاجل.\n\nهل تريد المتابعة؟'
+      )
+      if (!ok) return
+    }
+
     setActionState('approving')
     setErrorMsg(null)
     try {
-      const res = await workOrderApi.pendingApprove(row.id)
+      let res = await workOrderApi.pendingApprove(
+        row.id,
+        needsOverrideConfirm
+          ? {
+              allow_balance_override: true,
+              override_note: 'تجاوز رصيد بواسطة المحاسب — مطلوب التحصيل في أسرع وقت',
+            }
+          : undefined
+      )
+
+      if (
+        !res.success &&
+        (res.can_override_balance ||
+          res.error_code === 'insufficient_balance' ||
+          /الرصيد غير كاف|تجاوز حد الائتمان/i.test(res.message || ''))
+      ) {
+        const ok = window.confirm(
+          `${res.message || 'رصيد العميل غير كافٍ.'}\n\nتجاوز الاعتماد؟ سيتم تسجيل مستحق تحصيل عاجل.`
+        )
+        if (!ok) {
+          setActionState('error')
+          setErrorMsg(res.message || 'فشل الاعتماد')
+          return
+        }
+        res = await workOrderApi.pendingApprove(row.id, {
+          allow_balance_override: true,
+          override_note: 'تجاوز رصيد بواسطة المحاسب — مطلوب التحصيل في أسرع وقت',
+        })
+      }
+
       if (!res.success) {
         setActionState('error')
         setErrorMsg(res.message || 'فشل الاعتماد')
         return
       }
       setActionState('done')
-      ;(window as any).showToast?.('تم اعتماد أمر الشغل', 'success')
+      ;(window as any).showToast?.(res.message || 'تم اعتماد أمر الشغل', 'success')
       onRemoved(row.id)
     } catch {
       setActionState('error')
       setErrorMsg('حدث خطأ أثناء الاعتماد')
     }
-  }, [row.id, isActing, onRemoved])
+  }, [row.id, row.pending_reason, isActing, onRemoved])
 
   const handleCancel = useCallback(async () => {
     if (isActing) return
@@ -333,12 +370,16 @@ function PendingCard({ row, onRemoved, onUpdated }: CardProps) {
               onClick={() => void handleApprove()}
               className={cn(
                 'flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold text-white shadow-sm transition-all',
-                'bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500',
+                row.pending_reason === 'insufficient_balance'
+                  ? 'bg-gradient-to-l from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500'
+                  : 'bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500',
                 isActing && 'opacity-70 cursor-not-allowed'
               )}
             >
               {actionState === 'approving' ? (
                 <><Loader2 className="h-4 w-4 animate-spin" /> جاري الاعتماد...</>
+              ) : row.pending_reason === 'insufficient_balance' ? (
+                <><ShieldCheck className="h-4 w-4" /> اعتماد مع تجاوز</>
               ) : (
                 <><ShieldCheck className="h-4 w-4" /> اعتماد</>
               )}

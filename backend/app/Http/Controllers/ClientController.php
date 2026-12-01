@@ -354,6 +354,7 @@ class ClientController extends Controller
             'data'    => [
                 'commerce_type'    => $client->commerce_type ?? 'individual',
                 'balance'          => (float) ($client->balance ?? 0),
+                'balance_credit_limit' => (float) ($client->balance_credit_limit ?? 0),
                 'client_inventory' => $client->clientInventory()->get([
                     'id', 'item_name', 'quantity', 'min_alert_quantity', 'unit',
                 ])->map(function ($item) {

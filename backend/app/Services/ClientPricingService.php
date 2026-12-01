@@ -61,30 +61,51 @@ class ClientPricingService
 
     public function assertBalanceAllowsCharge(Client $client, float $amount): void
     {
-        $amount = round($amount, 2);
-        if ($amount <= 0) {
+        $shortfall = $this->shortfallBeyondAllowance($client, $amount);
+        if ($shortfall <= 0.001) {
             return;
         }
+
+        $amount = round($amount, 2);
         $balance = round((float) $client->balance, 2);
-        $projected = round($balance - $amount, 2);
         $type = $this->commerceType($client);
 
         if ($type === 'individual') {
-            if ($projected < -0.001) {
-                throw ValidationException::withMessages([
-                    'balance' => "الرصيد غير كافٍ للعميل الفردي. الرصيد الحالي {$this->fmt($balance)}، المطلوب {$this->fmt($amount)}.",
-                ]);
-            }
-            return;
+            throw ValidationException::withMessages([
+                'balance' => "الرصيد غير كافٍ للعميل الفردي. الرصيد الحالي {$this->fmt($balance)}، المطلوب {$this->fmt($amount)}.",
+            ]);
         }
 
         $limit = round((float) ($client->balance_credit_limit ?? 0), 2);
         $floor = -abs($limit);
-        if ($projected < $floor - 0.001) {
-            throw ValidationException::withMessages([
-                'balance' => "تجاوز حد الائتمان للمطبعة. الرصيد {$this->fmt($balance)}، المطلوب {$this->fmt($amount)}، الحد المسموح {$this->fmt($floor)}.",
-            ]);
+        throw ValidationException::withMessages([
+            'balance' => "تجاوز حد الائتمان للمطبعة. الرصيد {$this->fmt($balance)}، المطلوب {$this->fmt($amount)}، الحد المسموح {$this->fmt($floor)}.",
+        ]);
+    }
+
+    /**
+     * How much the charge exceeds the allowed floor (0 = allowed).
+     * Individual floor is 0; press floor is -balance_credit_limit.
+     */
+    public function shortfallBeyondAllowance(Client $client, float $amount): float
+    {
+        $amount = round($amount, 2);
+        if ($amount <= 0) {
+            return 0.0;
         }
+
+        $balance = round((float) $client->balance, 2);
+        $projected = round($balance - $amount, 2);
+        $type = $this->commerceType($client);
+        $floor = $type === 'press'
+            ? -abs(round((float) ($client->balance_credit_limit ?? 0), 2))
+            : 0.0;
+
+        if ($projected >= $floor - 0.001) {
+            return 0.0;
+        }
+
+        return round($floor - $projected, 2);
     }
 
     private function fmt(float $n): string

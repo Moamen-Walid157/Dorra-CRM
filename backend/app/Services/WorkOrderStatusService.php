@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\ClientBalanceLog;
+use App\Models\ClientCollectionDue;
 use App\Models\OrderAction;
 use App\Models\User;
 use App\Models\WorkOrder;
@@ -21,9 +23,14 @@ class WorkOrderStatusService
     ) {
     }
 
-    public function transition(WorkOrder $order, string $to, ?User $user, ?string $reason = null): WorkOrder
-    {
-        return DB::transaction(function () use ($order, $to, $user, $reason) {
+    public function transition(
+        WorkOrder $order,
+        string $to,
+        ?User $user,
+        ?string $reason = null,
+        array $options = []
+    ): WorkOrder {
+        return DB::transaction(function () use ($order, $to, $user, $reason, $options) {
             $locked = WorkOrder::where('id', $order->id)->lockForUpdate()->firstOrFail();
             $from = (string) $locked->status;
             if ($from === $to) {
@@ -33,9 +40,31 @@ class WorkOrderStatusService
 
             if ($to === 'confirmed') {
                 $locked->loadMissing('client');
+                $allowOverride = (bool) ($options['allow_balance_override'] ?? false);
+                $overrideNote = trim((string) ($options['override_note'] ?? ''));
+                $shortfall = 0.0;
+                $balanceBefore = 0.0;
+
                 if ($locked->client) {
-                    $this->pricing->assertBalanceAllowsCharge($locked->client, (float) $locked->total);
+                    $balanceBefore = round((float) $locked->client->balance, 2);
+                    $shortfall = $this->pricing->shortfallBeyondAllowance(
+                        $locked->client,
+                        (float) $locked->total
+                    );
+                    if ($shortfall > 0.001) {
+                        if (! $allowOverride) {
+                            $this->pricing->assertBalanceAllowsCharge(
+                                $locked->client,
+                                (float) $locked->total
+                            );
+                        } elseif (! $this->canOverrideBalance($user)) {
+                            throw ValidationException::withMessages([
+                                'balance' => 'تجاوز الرصيد مسموح للمدير أو من لديه صلاحية أوامر الشغل المعلقة فقط.',
+                            ]);
+                        }
+                    }
                 }
+
                 $locked->status = 'confirmed';
                 $locked->pending_reason = null;
                 $locked->pending_note = null;
@@ -44,7 +73,34 @@ class WorkOrderStatusService
                 $fresh = $locked->fresh();
                 $this->stock->consume($fresh, $user?->id);
                 $this->balances->chargeOnConfirm($fresh->fresh(), $user?->id);
-                $this->recordAction($locked->id, $user?->id, $from === 'pending' ? 'approve' : 'confirm', $reason);
+
+                $balanceAfter = $locked->client
+                    ? round((float) $locked->client->fresh()->balance, 2)
+                    : null;
+
+                $action = $from === 'pending' ? 'approve' : 'confirm';
+                $meta = null;
+                if ($shortfall > 0.001 && $allowOverride) {
+                    $due = $this->recordCollectionDue(
+                        $locked,
+                        $shortfall,
+                        $balanceBefore,
+                        $balanceAfter,
+                        $user,
+                        $overrideNote
+                    );
+                    $meta = [
+                        'balance_override' => true,
+                        'shortfall' => $shortfall,
+                        'collection_due_id' => $due->id,
+                        'urgency' => 'asap',
+                    ];
+                    $reason = $reason
+                        ? ($reason.' | تجاوز رصيد — مستحق تحصيل عاجل '.$this->fmt($shortfall))
+                        : ('تجاوز رصيد — مستحق تحصيل عاجل '.$this->fmt($shortfall));
+                }
+
+                $this->recordAction($locked->id, $user?->id, $action, $reason, $meta);
 
                 return $locked->fresh();
             }
@@ -64,6 +120,17 @@ class WorkOrderStatusService
                 } elseif (! $this->stock->productionStarted($locked)) {
                     $this->stock->returnAll($locked, $user?->id, $reason ?: 'إلغاء أمر الشغل');
                     $this->balances->reverseOpenCharge($locked, $user?->id);
+                }
+                $openDue = ClientCollectionDue::where('work_order_id', $locked->id)
+                    ->where('status', 'open')
+                    ->first();
+                if ($openDue) {
+                    $suffix = 'أُلغي مع إلغاء أمر الشغل';
+                    $openDue->status = 'cancelled';
+                    $openDue->notes = trim((string) $openDue->notes) === ''
+                        ? $suffix
+                        : rtrim((string) $openDue->notes).' | '.$suffix;
+                    $openDue->save();
                 }
                 $locked->status = 'cancelled';
                 $locked->save();
@@ -136,5 +203,65 @@ class WorkOrderStatusService
             'note' => $note,
             'meta' => $meta,
         ]);
+    }
+
+    private function canOverrideBalance(?User $user): bool
+    {
+        if (! $user) {
+            return false;
+        }
+        if ($user->role === 'admin' || (method_exists($user, 'isAdmin') && $user->isAdmin())) {
+            return true;
+        }
+
+        return method_exists($user, 'hasPermission') && $user->hasPermission('work_orders.pending');
+    }
+
+    private function recordCollectionDue(
+        WorkOrder $order,
+        float $shortfall,
+        float $balanceBefore,
+        ?float $balanceAfter,
+        ?User $user,
+        string $overrideNote
+    ): ClientCollectionDue {
+        $notes = 'تجاوز رصيد عند اعتماد أمر الشغل — مطلوب التحصيل في أسرع وقت';
+        if ($overrideNote !== '') {
+            $notes .= ' | '.$overrideNote;
+        }
+
+        $due = ClientCollectionDue::updateOrCreate(
+            ['work_order_id' => $order->id],
+            [
+                'client_id' => $order->client_id,
+                'amount' => $shortfall,
+                'order_total' => round((float) $order->total, 2),
+                'balance_before' => $balanceBefore,
+                'balance_after' => $balanceAfter,
+                'status' => 'open',
+                'urgency' => 'asap',
+                'approved_by' => $user?->id,
+                'notes' => $notes,
+                'collected_at' => null,
+            ]
+        );
+
+        ClientBalanceLog::create([
+            'client_id' => $order->client_id,
+            'amount_delta' => 0,
+            'balance_after' => $balanceAfter ?? $balanceBefore,
+            'reason' => 'balance_override_due',
+            'reference_type' => 'work_order',
+            'reference_id' => $order->id,
+            'notes' => 'مستحق تحصيل عاجل '.$this->fmt($shortfall).' ج.م بسبب تجاوز الرصيد عند اعتماد الأمر '.($order->invoice_number ?? $order->id),
+            'created_by' => $user?->id,
+        ]);
+
+        return $due;
+    }
+
+    private function fmt(float $n): string
+    {
+        return number_format($n, 2, '.', '');
     }
 }

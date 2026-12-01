@@ -184,7 +184,7 @@ class WorkOrderController extends Controller
             'client_inventory_quantity' => 'nullable|integer|min:1',
             'client_inventory_unit' => 'nullable|string|max:50',
             'status' => 'nullable|in:draft,confirmed,pending',
-            'pending_reason' => 'nullable|in:school_approval,needs_review,awaiting_files,awaiting_payment,other',
+            'pending_reason' => 'nullable|in:school_approval,needs_review,awaiting_files,awaiting_payment,insufficient_balance,other',
             'pending_note' => 'nullable|string|max:2000',
             'assigned_to' => 'nullable|integer|exists:users,id',
             'page_count' => 'nullable|integer|min:1|max:100000',
@@ -463,14 +463,37 @@ class WorkOrderController extends Controller
         return response()->json(['success' => true, 'message' => 'تم التعيين', 'data' => $this->formatWorkOrder($wo->fresh())]);
     }
 
-    public function pendingApprove(int $id): JsonResponse
+    public function pendingApprove(Request $request, int $id): JsonResponse
     {
         $wo = WorkOrder::find($id);
         if (! $wo || $wo->status !== 'pending') {
             return response()->json(['success' => false, 'message' => 'الأمر غير موجود أو ليس معلقاً'], 404);
         }
+
+        $validator = Validator::make($request->all(), [
+            'allow_balance_override' => 'nullable|boolean',
+            'override_note' => 'nullable|string|max:1000',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+
+        $allowOverride = (bool) $request->boolean('allow_balance_override');
+        $overrideNote = trim((string) $request->input('override_note', ''));
+
         try {
-            $wo = $this->workOrderStatusService->transition($wo, 'confirmed', Auth::user(), 'اعتماد أمر معلق');
+            $wo = $this->workOrderStatusService->transition(
+                $wo,
+                'confirmed',
+                Auth::user(),
+                'اعتماد أمر معلق',
+                [
+                    'allow_balance_override' => $allowOverride,
+                    'override_note' => $overrideNote !== ''
+                        ? $overrideNote
+                        : ($allowOverride ? 'تجاوز رصيد بواسطة المحاسب — مطلوب التحصيل فورًا' : ''),
+                ]
+            );
         } catch (InsufficientStockException $e) {
             return response()->json([
                 'success' => false,
@@ -478,19 +501,39 @@ class WorkOrderController extends Controller
                 'item' => $e->itemName,
                 'available' => $e->available,
                 'required' => $e->required,
+                'error_code' => 'insufficient_stock',
             ], 422);
         } catch (ValidationException $e) {
+            $message = collect($e->errors())->flatten()->first();
+            $isBalance = is_string($message) && (
+                str_contains($message, 'الرصيد غير كاف')
+                || str_contains($message, 'تجاوز حد الائتمان')
+                || isset($e->errors()['balance'])
+            );
+
             return response()->json([
                 'success' => false,
-                'message' => collect($e->errors())->flatten()->first(),
+                'message' => $message,
                 'errors' => $e->errors(),
+                'error_code' => $isBalance ? 'insufficient_balance' : 'validation_error',
+                'can_override_balance' => $isBalance,
             ], 422);
         }
 
+        $due = \App\Models\ClientCollectionDue::where('work_order_id', $wo->id)->where('status', 'open')->first();
+
         return response()->json([
             'success' => true,
-            'message' => 'تم اعتماد أمر الشغل',
+            'message' => $due
+                ? 'تم اعتماد أمر الشغل مع تسجيل مستحق تحصيل عاجل بقيمة '.number_format((float) $due->amount, 2, '.', '').' ج.م'
+                : 'تم اعتماد أمر الشغل',
             'data' => $this->formatWorkOrder($wo),
+            'collection_due' => $due ? [
+                'id' => $due->id,
+                'amount' => (float) $due->amount,
+                'urgency' => $due->urgency,
+                'status' => $due->status,
+            ] : null,
         ]);
     }
 
@@ -507,8 +550,20 @@ class WorkOrderController extends Controller
             ], 422);
         }
 
+        $allowOverride = (bool) request()->boolean('allow_balance_override');
         try {
-            $workOrder = $this->workOrderStatusService->transition($workOrder, 'confirmed', Auth::user(), 'تنفيذ أمر معلق');
+            $workOrder = $this->workOrderStatusService->transition(
+                $workOrder,
+                'confirmed',
+                Auth::user(),
+                'تنفيذ أمر معلق',
+                [
+                    'allow_balance_override' => $allowOverride,
+                    'override_note' => $allowOverride
+                        ? trim((string) request()->input('override_note', 'تجاوز رصيد عند التنفيذ اليدوي'))
+                        : '',
+                ]
+            );
         } catch (InsufficientStockException $e) {
             return response()->json([
                 'success' => false,
@@ -516,12 +571,22 @@ class WorkOrderController extends Controller
                 'item' => $e->itemName,
                 'available' => $e->available,
                 'required' => $e->required,
+                'error_code' => 'insufficient_stock',
             ], 422);
         } catch (ValidationException $e) {
+            $message = collect($e->errors())->flatten()->first();
+            $isBalance = is_string($message) && (
+                str_contains($message, 'الرصيد غير كاف')
+                || str_contains($message, 'تجاوز حد الائتمان')
+                || isset($e->errors()['balance'])
+            );
+
             return response()->json([
                 'success' => false,
-                'message' => collect($e->errors())->flatten()->first(),
+                'message' => $message,
                 'errors' => $e->errors(),
+                'error_code' => $isBalance ? 'insufficient_balance' : 'validation_error',
+                'can_override_balance' => $isBalance,
             ], 422);
         }
 

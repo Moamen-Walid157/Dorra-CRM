@@ -121,6 +121,24 @@ function formatValidationErrors(errors?: Record<string, string[]>): string | nul
   return lines.length > 0 ? lines.join(" — ") : null
 }
 
+/** Matches backend ClientPricingService::assertBalanceAllowsCharge */
+function isClientBalanceInsufficient(opts: {
+  amount: number
+  balance: number
+  commerceType?: 'individual' | 'press'
+  creditLimit?: number
+}): boolean {
+  const amount = Math.round(opts.amount * 100) / 100
+  if (amount <= 0) return false
+  const balance = Math.round(opts.balance * 100) / 100
+  const projected = Math.round((balance - amount) * 100) / 100
+  if ((opts.commerceType ?? 'individual') === 'individual') {
+    return projected < -0.001
+  }
+  const floor = -Math.abs(opts.creditLimit ?? 0)
+  return projected < floor - 0.001
+}
+
 /**
  * Laravel requires every part to include label, quantity, unitPrice, total.
  * JSON.stringify removes keys set to `undefined`, so missing fields cause 422.
@@ -386,11 +404,12 @@ export default function NewWorkOrderPage() {
   const [printOption, setPrintOption] = useState<"print-paper" | "binding-cover">("print-paper")
   const [serviceOption, setServiceOption] = useState<"services" | "binding" | "slovan">("services")
   const [apiServiceGroups, setApiServiceGroups] = useState<ServiceGroupItem[] | null>(null)
-  /** Full client details (commerce_type, balance) — fetched when client is set */
+  /** Full client details (commerce_type, balance, credit limit) — fetched when client is set */
   const [clientDetails, setClientDetails] = useState<{
     commerce_type?: 'individual' | 'press'
     discount_percentage?: number
     balance?: number
+    balance_credit_limit?: number
   } | null>(null)
   /** Press client pre-execution context (balance + inventory) */
   const [clientContext, setClientContext] = useState<ClientWorkOrderContext | null>(null)
@@ -864,6 +883,8 @@ export default function NewWorkOrderPage() {
           discount_percentage:
             res.data.discount_percentage != null ? Number(res.data.discount_percentage) : undefined,
           balance: res.data.balance != null ? Number(res.data.balance) : undefined,
+          balance_credit_limit:
+            res.data.balance_credit_limit != null ? Number(res.data.balance_credit_limit) : 0,
         })
         // Auto-apply client special prices if they exist
         if (res.data.price_list_items && Array.isArray(res.data.price_list_items) && res.data.price_list_items.length > 0) {
@@ -1046,7 +1067,9 @@ export default function NewWorkOrderPage() {
       client_inventory_quantity?: number
       client_inventory_unit?: string
       page_count?: number
-      status?: "draft"
+      status?: "draft" | "pending"
+      pending_reason?: "insufficient_balance"
+      pending_note?: string
     } = {
       client_id: Math.trunc(Number(client.id)),
       delivery_date: deliveryDatePayload,
@@ -1084,6 +1107,33 @@ export default function NewWorkOrderPage() {
     }
     // Only send the first PDF file to the API (backend supports one file)
     const firstPdf = pdfFiles.length > 0 ? pdfFiles[0] : null
+
+    const balance =
+      clientContext?.balance ??
+      (clientDetails?.balance != null ? clientDetails.balance : null)
+    const creditLimit =
+      clientContext?.balance_credit_limit ??
+      clientDetails?.balance_credit_limit ??
+      0
+    const balanceBlocked =
+      !asDraft &&
+      balance != null &&
+      isClientBalanceInsufficient({
+        amount: totalPayload,
+        balance,
+        commerceType: clientDetails?.commerce_type,
+        creditLimit,
+      })
+
+    if (balanceBlocked) {
+      pendingSaveRef.current = {
+        payload: payload as CreateWorkOrderData & Record<string, unknown>,
+        pdfFile: firstPdf,
+      }
+      setSaving(false)
+      setShowInsufficientBalanceModal(true)
+      return
+    }
 
     const res = firstPdf
       ? await workOrderApi.createWithPdf((() => {
@@ -1152,6 +1202,17 @@ export default function NewWorkOrderPage() {
       const validationHint = formatValidationErrors(res.errors)
       const stockText = formatStockFailure(res)
       const shown = stockText ?? validationHint ?? res.message ?? "فشل حفظ الفاتورة"
+      const balanceMsg = `${shown} ${JSON.stringify(res.errors ?? {})}`
+      if (/الرصيد غير كاف|تجاوز حد الائتمان|balance/i.test(balanceMsg)) {
+        pendingSaveRef.current = {
+          payload: payload as CreateWorkOrderData & Record<string, unknown>,
+          pdfFile: firstPdf,
+        }
+        setStockError(null)
+        setSaveError(null)
+        setShowInsufficientBalanceModal(true)
+        return
+      }
       setStockError(stockText)
       setSaveError(shown)
       showAppToast(shown, "error")
@@ -1160,8 +1221,8 @@ export default function NewWorkOrderPage() {
 
   /**
    * Called when the user confirms saving despite insufficient balance.
-   * Saves the work order WITHOUT starting execution so it stays pending
-   * and appears in "أوامر الشغل المعلقة" for the accountant to review.
+   * Saves the work order as pending (no charge / no execution) so it appears
+   * in "أوامر الشغل المعلقة" for the accountant to review and approve.
    */
   const handleConfirmInsufficientBalance = async () => {
     const pending = pendingSaveRef.current
@@ -1170,7 +1231,13 @@ export default function NewWorkOrderPage() {
     pendingSaveRef.current = null
     setSaving(true)
 
-    const { payload, pdfFile } = pending
+    const { payload: basePayload, pdfFile } = pending
+    const payload = {
+      ...basePayload,
+      status: 'pending' as const,
+      pending_reason: 'insufficient_balance' as const,
+      pending_note: 'رصيد العميل غير كافٍ — بانتظار مراجعة المحاسب والاعتماد',
+    }
     const res = pdfFile
       ? await workOrderApi.createWithPdf((() => {
           const formData = new FormData()
@@ -2522,9 +2589,20 @@ export default function NewWorkOrderPage() {
           </CardContent>
         </Card>
 
-        {clientDetails?.balance != null && grandTotal > clientDetails.balance && (
+        {clientDetails?.balance != null &&
+          isClientBalanceInsufficient({
+            amount: grandTotal,
+            balance: clientDetails.balance,
+            commerceType: clientDetails.commerce_type,
+            creditLimit: clientDetails.balance_credit_limit ?? 0,
+          }) && (
           <p data-testid="balance-warning" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-            تنبيه: رصيد العميل غير كافٍ. الرصيد الحالي {clientDetails.balance.toFixed(2)} وسيصبح {(clientDetails.balance - grandTotal).toFixed(2)} بعد تأكيد هذا الأمر.
+            تنبيه: رصيد العميل غير كافٍ لتأكيد الأمر مباشرة.
+            الرصيد الحالي {clientDetails.balance.toFixed(2)} ج.م
+            {clientDetails.commerce_type === 'press'
+              ? ` (حد الائتمان ${(clientDetails.balance_credit_limit ?? 0).toFixed(2)} ج.م)`
+              : ''}
+            . عند الحفظ سيتم ترحيل الأمر للمحاسب للمراجعة قبل التنفيذ.
           </p>
         )}
         <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2" data-testid="sheet-deduct">
@@ -2619,10 +2697,20 @@ export default function NewWorkOrderPage() {
               <p className="text-sm text-slate-600">
                 رصيد العميل غير كافٍ لتغطية تكلفة هذا الأمر.
               </p>
-              {clientContext != null && (() => {
-                const ctx = clientContext
+              {(() => {
+                const balance =
+                  clientContext?.balance ??
+                  (clientDetails?.balance != null ? clientDetails.balance : null)
+                if (balance == null) return null
                 const orderTotal = Number.isFinite(grandTotal) ? grandTotal : 0
-                const shortfall = orderTotal - ctx.balance
+                const creditLimit =
+                  clientContext?.balance_credit_limit ??
+                  clientDetails?.balance_credit_limit ??
+                  0
+                const isPress = clientDetails?.commerce_type === 'press'
+                const allowedFloor = isPress ? -Math.abs(creditLimit) : 0
+                const projected = Math.round((balance - orderTotal) * 100) / 100
+                const shortfall = Math.max(0, Math.round((allowedFloor - projected) * 100) / 100)
                 return (
                   <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm space-y-1">
                     <div className="flex justify-between">
@@ -2631,8 +2719,14 @@ export default function NewWorkOrderPage() {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-600">رصيد العميل:</span>
-                      <span className="font-bold text-red-600">{ctx.balance.toFixed(2)} ج.م</span>
+                      <span className="font-bold text-red-600">{balance.toFixed(2)} ج.م</span>
                     </div>
+                    {isPress && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">حد الائتمان:</span>
+                        <span className="font-semibold text-slate-800">{creditLimit.toFixed(2)} ج.م</span>
+                      </div>
+                    )}
                     <div className="flex justify-between border-t border-amber-200 pt-1 mt-1">
                       <span className="text-slate-600">العجز:</span>
                       <span className="font-bold text-red-700">{shortfall.toFixed(2)} ج.م</span>
@@ -2641,7 +2735,7 @@ export default function NewWorkOrderPage() {
                 )
               })()}
               <p className="text-xs text-slate-500 pt-1">
-                يمكنك تأكيد الأمر وإرساله للمحاسب للمراجعة والموافقة قبل التنفيذ.
+                سيتم حفظ الأمر كمعلق بدون خصم رصيد وبدون تنفيذ، حتى يعتمد المحاسب.
               </p>
             </div>
           </DialogDescription>

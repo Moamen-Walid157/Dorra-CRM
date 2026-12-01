@@ -573,7 +573,23 @@ export function WorkOrderInvoiceHistory({ hidePrices = false, hideEdit = false, 
   const handlePendingApprove = async (orderId: number) => {
     setExecutingOrderId(orderId)
     try {
-      const res = await workOrderApi.pendingApprove(orderId)
+      let res = await workOrderApi.pendingApprove(orderId)
+      if (
+        !res.success &&
+        (res.can_override_balance ||
+          res.error_code === 'insufficient_balance' ||
+          /الرصيد غير كاف|تجاوز حد الائتمان/i.test(res.message || ''))
+      ) {
+        const ok = window.confirm(
+          `${res.message || 'رصيد العميل غير كافٍ.'}\n\nتجاوز الاعتماد؟ سيتم تسجيل مستحق تحصيل عاجل.`
+        )
+        if (ok) {
+          res = await workOrderApi.pendingApprove(orderId, {
+            allow_balance_override: true,
+            override_note: 'تجاوز رصيد بواسطة المحاسب — مطلوب التحصيل في أسرع وقت',
+          })
+        }
+      }
       if (res.success) {
         setOrders((prev) =>
           prev.map((o) => (o.id === orderId ? { ...o, status: 'confirmed' } : o))
@@ -581,7 +597,7 @@ export function WorkOrderInvoiceHistory({ hidePrices = false, hideEdit = false, 
         if (selected?.id === orderId) {
           setSelected((prev) => prev ? { ...prev, status: 'confirmed' } : prev)
         }
-        if ((window as any).showToast) (window as any).showToast('تم اعتماد أمر الشغل بنجاح', 'success')
+        if ((window as any).showToast) (window as any).showToast(res.message || 'تم اعتماد أمر الشغل بنجاح', 'success')
       } else {
         if ((window as any).showToast) (window as any).showToast(res.message || 'فشل اعتماد أمر الشغل', 'error')
       }
