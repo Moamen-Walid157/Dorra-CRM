@@ -1,0 +1,40 @@
+# Dependencies & build
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+frontend/public/pdfjs/
+backend/vendor/
+backend/node_modules/
+backend/public/build/
+backend/public/hot/
+backend/public/storage/
+
+# Secrets / local env (copy once per machine — never push)
+.env
+.env.*
+!.env.example
+frontend/.env*
+!frontend/.env.example
+backend/.env
+backend/.env.backup
+backend/.env.production
+
+# Caches / logs / IDE
+frontend/.tsbuildinfo
+frontend/next-env.d.ts
+backend/.phpunit.cache/
+backend/storage/*.key
+backend/storage/logs/*.log
+backend/storage/framework/cache/data/
+backend/storage/framework/sessions/
+backend/storage/framework/views/
+*.log
+.DS_Store
+.idea/
+.vscode/
+.fleet/
+
+# Local archives / scratch (not source)
+*.zip
+invoice temp.md
