@@ -1,0 +1,21 @@
+[Script Info]
+Title: Dorra tutorial steps
+ScriptType: v4.00+
+PlayResX: 1440
+PlayResY: 900
+WrapStyle: 0
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Segoe UI,38,&H00FFFFFF,&H000000FF,&H00401010,&HCC000000,-1,0,0,0,100,100,0,0,3,3,0,2,40,40,40,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:05.02,Default,,0,0,0,,تسجيل الدخول إلى نظام درة…
+Dialogue: 0,0:00:05.02,0:00:32.30,Default,,0,0,0,,جاري تسجيل الدخول…
+Dialogue: 0,0:00:32.30,0:00:33.48,Default,,0,0,0,,الخطوة: افتح تبويب «التشغيل»
+Dialogue: 0,0:00:33.48,0:00:34.49,Default,,0,0,0,,الخطوة: اختر «إعدادات ما قبل الانتاج»
+Dialogue: 0,0:00:34.49,0:00:35.62,Default,,0,0,0,,الخطوة: افتح بطاقة «إعدادات الخدمات»
+Dialogue: 0,0:00:35.62,0:01:22.76,Default,,0,0,0,,الخطوة: أنشئ مجموعة خدمات
+Dialogue: 0,0:01:22.76,0:02:25.29,Default,,0,0,0,,الخطوة: أضف خدمة داخل المجموعة مع السعر
+Dialogue: 0,0:02:25.29,0:02:28.96,Default,,0,0,0,,العودة إلى قائمة إعدادات ما قبل الانتاج

@@ -1,0 +1,12 @@
+{
+  "name": "dorra-tutorials",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Live screen recordings for Dorra CRM pre-production tutorials",
+  "scripts": {
+    "record": "node record-all.mjs",
+    "record:materials": "node record-all.mjs --only 01,02",
+    "burn-subs": "node burn-subtitles.mjs"
+  }
+}

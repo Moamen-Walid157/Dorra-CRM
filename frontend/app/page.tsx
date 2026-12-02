@@ -71,6 +71,7 @@ import { InventoryDangerCards } from "@/components/dashboard/inventory-danger-ca
 import { ServiceSettingsManager } from "@/components/dashboard/service-settings-manager"
 import { OperationsPriceListsManager } from "@/components/dashboard/operations-price-lists-manager"
 import { TelegramSettingsPanel } from "@/components/dashboard/telegram-settings-panel"
+import { OperationsUserJourney } from "@/components/dashboard/operations-user-journey"
 import { cn } from "@/lib/utils"
 import { printHtmlAuto } from "@/lib/qz-tray-print"
 import { authApi, operationApi, employeeApi, Employee, employeeStatsApi, attendanceApi, employeeRequestApi, regulationApi, rewardApi, sanctionApi, wasteRecordApi, attendanceSettingApi, announcementsApi, PublicAnnouncement, clientApi, Client, contractApi, Contract, taxApi, TaxDeclaration, Operation, paymentApi, Payment, departmentApi, Department, employeeReportApi, EmployeeReport, operationReportApi, OperationReport, publicFormSubmissionApi, PublicFormSubmission, financeCustomerApi, FinanceCustomer, financeVendorApi, FinanceVendor, financeBankAccountApi, FinanceBankAccount, financeCashTransactionApi, FinanceCashTransaction, financeChartOfAccountApi, FinanceChartOfAccount, financeVatTaxRecordApi, FinanceVatTaxRecord, financeInvoiceApi, FinanceInvoice, taxRateApi, TaxRate, companySettingApi, CompanySetting, productApi, Product, CreateProductData, UpdateProductData, ProductItem, productSpecificationApi, productMaterialApi, productSizeApi, productCoverApi, productBindingApi, printerGroupApi, PrinterGroup, slovanPricingApi, rigPricingApi, bindingPricingApi, coverSizePricingApi, type SlovanPricingItem, type RigPricingItem, type BindingPricingItem, type CoverSizePricingItem, dashboardApi, type AllDashboardStats, workOrderApi } from "@/lib/api"
@@ -9735,13 +9736,17 @@ function DashboardContent() {
             <p className="text-[#7a6a8a] mt-1 text-sm">اختر القسم الذي تريد إعداده</p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 md:gap-6 max-w-5xl mx-auto">
+          <div
+            data-tour="pre-production-grid"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 md:gap-6 max-w-5xl mx-auto"
+          >
             {preProductionCards.map((card, idx) => {
               const Icon = card.icon
               const palette = cardPalette[idx % cardPalette.length]
               return (
                 <div
                   key={card.id}
+                  data-tour={card.id}
                   className="relative overflow-hidden rounded-2xl cursor-pointer group transition-all duration-300 hover:-translate-y-1.5"
                   style={{
                     backgroundImage: palette.bg,
@@ -14989,7 +14994,15 @@ function DashboardContent() {
                   />
                 )
               )}
-              <div className="animate-fade-in w-full">{renderContent()}</div>
+              <div className="animate-fade-in w-full">
+                {activeMainTab === "operations" && (
+                  <OperationsUserJourney
+                    subtab={activeSubtab}
+                    nestedSubtab={activeNestedSubtab}
+                  />
+                )}
+                {renderContent()}
+              </div>
             </div>
           </main>
         </div>

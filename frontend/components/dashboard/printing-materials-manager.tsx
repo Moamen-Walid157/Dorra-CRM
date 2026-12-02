@@ -279,6 +279,7 @@ export function PrintingMaterialsManager() {
           <div className="flex justify-end pt-2">
             <Button
               type="button"
+              data-tour="add-material-btn"
               onClick={handleAdd}
               className="rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-medium px-6 shadow-lg shadow-slate-800/25"
             >
