@@ -103,7 +103,8 @@ final class HpDfePrintService
             $submitMode,
             (bool) $cfg['auto_send_to_press'],
             (string) $cfg['press_device_id'],
-            (string) $cfg['press_queue']
+            (string) $cfg['press_queue'],
+            (string) ($cfg['press_device_name'] ?? $cfg['press_device_id'])
         );
 
         // Keep a durable JDF copy next to the PDF (for JMF SubmitQueueEntry), then
@@ -248,17 +249,30 @@ final class HpDfePrintService
         if ($autoSend === null) {
             $autoSend = filter_var(env('HP_DFE_AUTO_SEND_TO_PRESS', true), FILTER_VALIDATE_BOOLEAN);
         }
-        // Destination device MUST match Production Pro "Network Location".
-        // For a Press Controller that is usually the Host IP (not DeviceID HPI7800).
-        $pressDeviceId = trim((string) ($machine->press_device_id ?: env('HP_DFE_PRESS_DEVICE_ID', '')));
-        if ($pressDeviceId === '') {
-            $pressDeviceId = $dfeHost !== '' ? $dfeHost : '192.168.0.253';
+        // Device/@DeviceID must be the press DeviceID from KnownDevices (HPI7800).
+        // Using the Press Controller host IP routes to "press controller" and still needs drag.
+        $rawPressTarget = trim((string) ($machine->press_device_id ?: env('HP_DFE_PRESS_DEVICE_ID', 'HPI7800')));
+        $pressDeviceId = $rawPressTarget;
+        $pressDeviceName = trim((string) env(
+            'HP_DFE_PRESS_DEVICE_NAME',
+            'HPI7800 / HP Indigo 7800 Digital Press'
+        )) ?: 'HPI7800 / HP Indigo 7800 Digital Press';
+        if ($pressDeviceId === '' || filter_var($pressDeviceId, FILTER_VALIDATE_IP)) {
+            $pressDeviceId = 'HPI7800';
+        } elseif (preg_match('/^(HPI\d+)/i', $pressDeviceId, $m) === 1) {
+            // Accept "HPI7800 / HP Indigo 7800 Digital Press" and keep DeviceID = HPI7800.
+            if (str_contains($rawPressTarget, '/')) {
+                $pressDeviceName = $rawPressTarget;
+            }
+            $pressDeviceId = strtoupper($m[1]);
         }
         $pressQueue = $this->normalizePressQueue(
             (string) ($machine->press_queue ?: env('HP_DFE_PRESS_QUEUE', 'Print'))
         );
-        // JMF path device id (prodflow/jmf/{id}) — from KnownDevices DeviceID.
-        $pressJmfDeviceId = trim((string) env('HP_DFE_PRESS_JMF_DEVICE_ID', 'HPI7800')) ?: 'HPI7800';
+        // JMF path device id (prodflow/jmf/{id}) — same as KnownDevices DeviceID.
+        $pressJmfDeviceId = trim((string) (
+            env('HP_DFE_PRESS_JMF_DEVICE_ID', '') ?: $pressDeviceId ?: 'HPI7800'
+        )) ?: 'HPI7800';
 
         // Priority: machine.jobs_root → HP_DFE_JOBS_ROOT → UNC \\share_host\Jobs
         $jobsRootOverride = trim((string) ($machine->jobs_root ?: env('HP_DFE_JOBS_ROOT', '')));
@@ -294,6 +308,7 @@ final class HpDfePrintService
             'jobs_root' => $jobsRoot,
             'auto_send_to_press' => (bool) $autoSend,
             'press_device_id' => $pressDeviceId,
+            'press_device_name' => $pressDeviceName,
             'press_queue' => $pressQueue,
             'press_jmf_device_id' => $pressJmfDeviceId,
         ];
@@ -557,7 +572,8 @@ XML;
         string $submitMode,
         bool $autoSendToPress = true,
         string $pressDeviceId = '',
-        string $pressQueue = 'Print'
+        string $pressQueue = 'Print',
+        string $pressDeviceName = ''
     ): string {
         $activation = $submitMode === self::MODE_HELD ? 'Held' : 'Active';
         $sides = $faces === '2' ? 'TwoSidedFlipY' : 'OneSidedFront';
@@ -570,6 +586,7 @@ XML;
         // When held at DFE only, do not auto-route to the press Print queue.
         $routeToPress = $autoSendToPress && $submitMode !== self::MODE_HELD && $pressDeviceId !== '';
         $safeDevice = $this->xmlEscape($pressDeviceId);
+        $safeDeviceName = $this->xmlEscape($pressDeviceName !== '' ? $pressDeviceName : $pressDeviceId);
         // From KnownDevices DeviceCap: QueueDestination IDValue ∈ {Held, OffPress, Print}
         $queueName = $this->normalizePressQueue(
             $submitMode === self::MODE_HELD ? 'Held' : ($pressQueue !== '' ? $pressQueue : 'Print')
@@ -580,13 +597,11 @@ XML;
         $deviceLink = '';
         $destinationComments = '';
         if ($routeToPress) {
-            // Production Pro DeviceCap (KnownDevices):
-            // Device/@DeviceID = destination Network Location (Host IP for Press Controller)
-            // Device/GeneralID[@IDUsage=QueueDestination]/@IDValue = Held|OffPress|Print
-            // Without QueueDestination=Print the job stays on Master Jobs and needs drag-drop.
+            // KnownDevices: Device/@DeviceID = HPI7800 (not controller IP).
+            // QueueDestination=Print sends to that press Print queue after RIP.
             $devicePool = <<<XML
 
-    <Device Class="Implementation" DeviceID="{$safeDevice}" ID="DEV001" Status="Available" DescriptiveName="{$safeDevice}">
+    <Device Class="Implementation" DeviceID="{$safeDevice}" DeviceType="HP Indigo Press" ID="DEV001" Status="Available" DescriptiveName="{$safeDeviceName}">
       <GeneralID DataType="NMTOKEN" IDUsage="QueueDestination" IDValue="{$safeQueue}"/>
     </Device>
 XML;
@@ -597,6 +612,7 @@ XML;
             $destinationComments = <<<XML
 
   <Comment Name="DestinationDevice">{$safeDevice}</Comment>
+  <Comment Name="NetworkLocation">{$safeDeviceName}</Comment>
   <Comment Name="QueueDestination">{$safeQueue}</Comment>
 XML;
         }

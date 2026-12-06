@@ -68,7 +68,7 @@ const EMPTY_FORM: FormData = {
   jmf_port: "8080",
   jobs_root: "",
   auto_send_to_press: true,
-  press_device_id: "192.168.0.253",
+  press_device_id: "HPI7800",
   press_queue: "Print",
 }
 
@@ -122,7 +122,7 @@ export function MachinesManager() {
       jmf_port: machine.jmf_port != null ? String(machine.jmf_port) : "8080",
       jobs_root: machine.jobs_root ?? "",
       auto_send_to_press: machine.auto_send_to_press !== false,
-      press_device_id: machine.press_device_id ?? machine.dfe_host ?? "192.168.0.253",
+      press_device_id: machine.press_device_id ?? "HPI7800",
       press_queue: machine.press_queue ?? "Print",
     })
     setIsDialogOpen(true)
@@ -514,22 +514,23 @@ export function MachinesManager() {
                         إرسال تلقائي للمطبعة (بدون سحب وإفلات)
                       </label>
                       <p className="text-[10px] text-muted-foreground leading-relaxed">
-                        Destination يجب أن يطابق <span className="font-medium">Network Location</span> في
-                        Production Pro حرفياً. لـ Press Controller غالباً هو <span dir="ltr">Host IP</span> مثل{" "}
-                        <span dir="ltr">192.168.0.253</span> — وليس DeviceID مثل HPI7800.
+                        DeviceID للمطبعة من KnownDevices — مثال{" "}
+                        <span dir="ltr" className="font-medium">HPI7800</span>{" "}
+                        (<span dir="ltr">(HPI7800 / HP Indigo 7800 Digital Press)</span>. لا تستخدم IP الـ
+                        Controller وإلا تبقى المهمة على press controller وتحتاج سحب للطابور.
                       </p>
                       {formData.auto_send_to_press && (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div className="space-y-1.5">
                             <Label className="text-xs text-muted-foreground">
-                              Network Location (Host IP / Press Group)
+                              Press DeviceID (HPI7800)
                             </Label>
                             <Input
                               value={formData.press_device_id}
                               onChange={(e) =>
                                 setFormData({ ...formData, press_device_id: e.target.value })
                               }
-                              placeholder="192.168.0.253"
+                              placeholder="HPI7800"
                               className="bg-background border-border"
                               dir="ltr"
                             />
