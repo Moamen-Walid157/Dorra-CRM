@@ -80,6 +80,7 @@ class MachineController extends Controller
             'asset_folder' => 'nullable|string|max:80',
             'jdf_folder' => 'nullable|string|max:80',
             'jmf_port' => 'nullable|integer|min:1|max:65535',
+            'jobs_root' => 'nullable|string|max:260',
         ]);
 
         $code = $validated['code'] ?? Machine::makeCode($validated['name']);
@@ -104,6 +105,7 @@ class MachineController extends Controller
             'asset_folder' => $validated['asset_folder'] ?? null,
             'jdf_folder' => $validated['jdf_folder'] ?? null,
             'jmf_port' => $validated['jmf_port'] ?? null,
+            'jobs_root' => $validated['jobs_root'] ?? null,
         ]);
 
         $slotCount = $validated['slot_count'] ?? 20;
@@ -140,6 +142,7 @@ class MachineController extends Controller
             'asset_folder' => 'nullable|string|max:80',
             'jdf_folder' => 'nullable|string|max:80',
             'jmf_port' => 'nullable|integer|min:1|max:65535',
+            'jobs_root' => 'nullable|string|max:260',
         ]);
         $machine->update($validated);
         return response()->json(['success' => true, 'data' => $machine]);

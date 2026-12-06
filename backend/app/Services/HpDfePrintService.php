@@ -157,17 +157,31 @@ final class HpDfePrintService
         $probe = $this->probeJmf($cfg['dfe_host'], (int) $cfg['jmf_port']);
         $jobsRoot = $cfg['jobs_root'];
         $shareOk = $jobsRoot !== '' && is_dir($jobsRoot);
-        $jdfOk = $shareOk && is_dir($this->joinPath($jobsRoot, $cfg['jdf_folder']));
+        $jdfPath = $shareOk ? $this->joinPath($jobsRoot, $cfg['jdf_folder']) : '';
+        $jdfOk = $jdfPath !== '' && is_dir($jdfPath);
 
         $parts = [$probe['message']];
-        $parts[] = $shareOk ? "مجلد Jobs متاح: {$jobsRoot}" : 'مجلد Jobs غير متاح من هذا السيرفر';
-        $parts[] = $jdfOk ? 'مجلد JDF موجود' : 'مجلد JDF غير موجود';
+        if ($shareOk) {
+            $parts[] = "مجلد Jobs متاح: {$jobsRoot}";
+        } else {
+            $tried = $jobsRoot !== '' ? $jobsRoot : '\\\\' . $cfg['share_host'] . '\\' . $cfg['jobs_share_name'];
+            $parts[] = "مجلد Jobs غير متاح من سيرفر الـ CRM (المسار: {$tried}). اربط المشاركة بهذا الجهاز ثم ضع المسار المحلي في «مسار Jobs المحلي» أو HP_DFE_JOBS_ROOT — مثال: net use Z: \\\\{$cfg['share_host']}\\{$cfg['jobs_share_name']} ثم Z:\\";
+        }
+        if ($shareOk) {
+            $parts[] = $jdfOk
+                ? "مجلد JDF موجود: {$jdfPath}"
+                : "مجلد JDF غير موجود داخل Jobs (المتوقع: {$jdfPath})";
+        }
 
         return [
             'ok' => $probe['ok'] && $shareOk && $jdfOk,
             'status' => $probe['status'],
             'message' => implode(' — ', $parts),
             'body' => $probe['body'] ?? null,
+            'jobs_root' => $jobsRoot,
+            'jmf_ok' => $probe['ok'],
+            'jobs_ok' => $shareOk,
+            'jdf_ok' => $jdfOk,
         ];
     }
 
@@ -188,17 +202,20 @@ final class HpDfePrintService
         $dfeHost = trim((string) ($machine->dfe_host ?: env('HP_DFE_HOST', '')));
         $shareHost = trim((string) ($machine->share_host ?: env('HP_DFE_SHARE_HOST', $dfeHost)));
         $jobsShareName = trim((string) ($machine->jobs_share_name ?: env('HP_DFE_JOBS_SHARE', 'Jobs'))) ?: 'Jobs';
-        $assetFolder = trim((string) ($machine->asset_folder ?: env('HP_DFE_ASSET_FOLDER', 'DorraCRM'))) ?: 'DorraCRM';
+        $assetFolder = trim((string) ($machine->asset_folder ?: env('HP_DFE_ASSET_FOLDER', 'DorraTest'))) ?: 'DorraTest';
         $jdfFolder = trim((string) ($machine->jdf_folder ?: env('HP_DFE_JDF_FOLDER', 'JDF'))) ?: 'JDF';
         $jmfPort = (int) ($machine->jmf_port ?: env('HP_DFE_JMF_PORT', 8080));
         if ($jmfPort < 1 || $jmfPort > 65535) {
             $jmfPort = 8080;
         }
 
-        $jobsRootOverride = trim((string) env('HP_DFE_JOBS_ROOT', ''));
-        $jobsRoot = $jobsRootOverride !== ''
-            ? rtrim(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $jobsRootOverride), DIRECTORY_SEPARATOR)
-            : ($shareHost !== '' ? '\\\\' . $shareHost . '\\' . $jobsShareName : '');
+        // Priority: machine.jobs_root → HP_DFE_JOBS_ROOT → UNC \\share_host\Jobs
+        $jobsRootOverride = trim((string) ($machine->jobs_root ?: env('HP_DFE_JOBS_ROOT', '')));
+        if ($jobsRootOverride !== '') {
+            $jobsRoot = rtrim(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $jobsRootOverride), DIRECTORY_SEPARATOR);
+        } else {
+            $jobsRoot = $shareHost !== '' ? '\\\\' . $shareHost . '\\' . $jobsShareName : '';
+        }
 
         return [
             'enabled' => (bool) $machine->print_connection_enabled,

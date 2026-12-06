@@ -23,6 +23,7 @@ class Machine extends Model
         'asset_folder',
         'jdf_folder',
         'jmf_port',
+        'jobs_root',
     ];
 
     protected $casts = [

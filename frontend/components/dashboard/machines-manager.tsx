@@ -46,6 +46,7 @@ interface FormData {
   asset_folder: string
   jdf_folder: string
   jmf_port: string
+  jobs_root: string
 }
 
 const EMPTY_FORM: FormData = {
@@ -59,9 +60,10 @@ const EMPTY_FORM: FormData = {
   dfe_host: "",
   share_host: "",
   jobs_share_name: "Jobs",
-  asset_folder: "DorraCRM",
+  asset_folder: "DorraTest",
   jdf_folder: "JDF",
   jmf_port: "8080",
+  jobs_root: "",
 }
 
 export function MachinesManager() {
@@ -112,6 +114,7 @@ export function MachinesManager() {
       asset_folder: machine.asset_folder ?? "DorraCRM",
       jdf_folder: machine.jdf_folder ?? "JDF",
       jmf_port: machine.jmf_port != null ? String(machine.jmf_port) : "8080",
+      jobs_root: machine.jobs_root ?? "",
     })
     setIsDialogOpen(true)
   }
@@ -136,6 +139,7 @@ export function MachinesManager() {
       asset_folder: formData.asset_folder.trim() || null,
       jdf_folder: formData.jdf_folder.trim() || null,
       jmf_port: Number.isFinite(jmfPortNum) && jmfPortNum > 0 ? jmfPortNum : null,
+      jobs_root: formData.jobs_root.trim() || null,
     }
     if (formData.print_connection_enabled && !formData.dfe_host.trim() && !formData.share_host.trim()) {
       if ((window as any).showToast) {
@@ -456,7 +460,7 @@ export function MachinesManager() {
                       <Input
                         value={formData.asset_folder}
                         onChange={(e) => setFormData({ ...formData, asset_folder: e.target.value })}
-                        placeholder="DorraCRM"
+                        placeholder="DorraTest"
                         className="bg-background border-border"
                         dir="ltr"
                       />
@@ -470,6 +474,22 @@ export function MachinesManager() {
                         className="bg-background border-border"
                         dir="ltr"
                       />
+                    </div>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label className="text-xs text-muted-foreground">
+                        مسار Jobs المحلي (إن فشل UNC)
+                      </Label>
+                      <Input
+                        value={formData.jobs_root}
+                        onChange={(e) => setFormData({ ...formData, jobs_root: e.target.value })}
+                        placeholder="Z:\  أو  Z:\Jobs"
+                        className="bg-background border-border"
+                        dir="ltr"
+                      />
+                      <p className="text-[10px] text-muted-foreground leading-relaxed">
+                        JMF نجح لكن PHP لا يرى \\host\Jobs غالباً. على سيرفر الـ CRM نفّذ: net use Z:
+                        \\192.168.0.253\Jobs ثم ضع هنا Z:\
+                      </p>
                     </div>
                     {editingMachine && (
                       <div className="sm:col-span-2">
