@@ -107,8 +107,8 @@ final class HpDfePrintService
             (string) ($cfg['press_device_name'] ?? $cfg['press_device_id'])
         );
 
-        // Keep a durable JDF copy next to the PDF (for JMF SubmitQueueEntry), then
-        // atomically drop a copy into the DFE hot folder.
+        // Single submission path: hot-folder JDF only.
+        // (A second JMF SubmitQueueEntry was double-printing on the press.)
         $assetJdf = $this->joinPath($assetDir, $jobId . '.jdf');
         $remoteJdf = $this->joinPath($jdfDir, $jobId . '.jdf');
         if (@file_put_contents($assetJdf, $jdf) === false) {
@@ -124,17 +124,6 @@ final class HpDfePrintService
             }
         }
 
-        $jdfFileUrl = $this->buildFileUrl($cfg['share_host'], $cfg['jobs_share_name'], $cfg['asset_folder'], $jobId . '.jdf');
-        $queueSubmit = null;
-        if ((bool) $cfg['auto_send_to_press'] && $submitMode !== self::MODE_HELD && $cfg['dfe_host'] !== '') {
-            $queueSubmit = $this->submitQueueEntryToPress(
-                $cfg['dfe_host'],
-                (int) $cfg['jmf_port'],
-                (string) $cfg['press_jmf_device_id'],
-                $jdfFileUrl
-            );
-        }
-
         Log::info('HP DFE print job submitted', [
             'machine_id' => $machine->id,
             'job_id' => $jobId,
@@ -147,7 +136,6 @@ final class HpDfePrintService
             'press_queue' => $cfg['press_queue'],
             'asset' => $assetPath,
             'jdf' => $remoteJdf,
-            'queue_submit' => $queueSubmit,
         ]);
 
         return [
@@ -164,7 +152,6 @@ final class HpDfePrintService
             'asset_unc' => $assetPath,
             'jdf_unc' => $remoteJdf,
             'jmf' => $jmf,
-            'queue_submit' => $queueSubmit,
         ];
     }
 
@@ -312,76 +299,6 @@ final class HpDfePrintService
             'press_queue' => $pressQueue,
             'press_jmf_device_id' => $pressJmfDeviceId,
         ];
-    }
-
-    /**
-     * Push the ticket onto the press queue via JMF (avoids Master Jobs drag-drop).
-     *
-     * @return array{ok: bool, status: int|null, message: string, url: string, body?: string}
-     */
-    private function submitQueueEntryToPress(
-        string $dfeHost,
-        int $port,
-        string $pressJmfDeviceId,
-        string $jdfFileUrl
-    ): array {
-        $urls = array_values(array_unique(array_filter([
-            sprintf('http://%s:%d/prodflow/jmf/%s', $dfeHost, $port, rawurlencode($pressJmfDeviceId)),
-            sprintf('http://%s:%d/dpp/jmf/dfe', $dfeHost, $port),
-        ])));
-
-        $stamp = now('UTC')->format('Y-m-d\TH:i:s\Z');
-        $safeUrl = $this->xmlEscape($jdfFileUrl);
-        $body = <<<XML
-<?xml version="1.0" encoding="UTF-8"?>
-<JMF xmlns="http://www.CIP4.org/JDFSchema_1_1" SenderID="DorraCRM" TimeStamp="{$stamp}" Version="1.4">
-  <Command ID="c-SubmitQueueEntry" Type="SubmitQueueEntry">
-    <QueueSubmissionParams URL="{$safeUrl}" Priority="50" Hold="false"/>
-  </Command>
-</JMF>
-XML;
-
-        $last = [
-            'ok' => false,
-            'status' => null,
-            'message' => 'لم يتم إرسال SubmitQueueEntry',
-            'url' => $urls[0] ?? '',
-        ];
-
-        foreach ($urls as $url) {
-            try {
-                $response = Http::timeout(15)
-                    ->withBody($body, 'application/vnd.cip4-jmf+xml')
-                    ->post($url);
-                $text = (string) $response->body();
-                $ok = $response->successful() && (
-                    Str::contains($text, 'ReturnCode="0"') || Str::contains($text, "ReturnCode='0'")
-                );
-                $last = [
-                    'ok' => $ok,
-                    'status' => $response->status(),
-                    'message' => $ok
-                        ? "SubmitQueueEntry نجح عبر {$url}"
-                        : "SubmitQueueEntry لم يُرجع ReturnCode 0 عبر {$url}",
-                    'url' => $url,
-                    'body' => Str::limit($text, 2000),
-                ];
-                if ($ok) {
-                    return $last;
-                }
-            } catch (\Throwable $e) {
-                $last = [
-                    'ok' => false,
-                    'status' => null,
-                    'message' => "SubmitQueueEntry فشل على {$url}: ".$e->getMessage(),
-                    'url' => $url,
-                ];
-            }
-        }
-
-        Log::warning('HP DFE SubmitQueueEntry failed', $last);
-
-        return $last;
     }
 
     /**
