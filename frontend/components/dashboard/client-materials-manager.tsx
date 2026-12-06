@@ -19,6 +19,7 @@ export function ClientMaterialsManager() {
   const [editing, setEditing] = useState<number | null>(null)
   const [editName, setEditName] = useState("")
   const [editUnit, setEditUnit] = useState("")
+  const [editMinAlert, setEditMinAlert] = useState("")
   const [adjustQty, setAdjustQty] = useState<Record<number, string>>({})
   const [adjustReason, setAdjustReason] = useState<Record<number, string>>({})
   const [openMoves, setOpenMoves] = useState<number | null>(null)
@@ -64,9 +65,11 @@ export function ClientMaterialsManager() {
   const saveEdit = async (item: ClientInventoryItem) => {
     if (clientId === "") return
     setError(null)
+    const alertNum = Number(editMinAlert)
     const res = await clientApi.updateInventoryItem(clientId, item.id, {
       item_name: editName.trim() || item.item_name,
       unit: editUnit.trim() || item.unit,
+      min_alert_quantity: Number.isFinite(alertNum) && alertNum >= 0 ? Math.floor(alertNum) : item.min_alert_quantity,
     })
     if (!res.success) {
       setError(stockFailureText(res))
@@ -74,6 +77,9 @@ export function ClientMaterialsManager() {
     }
     setEditing(null)
     await loadItems(clientId)
+    if (typeof window !== "undefined" && (window as Window & { showToast?: (m: string, t: string) => void }).showToast) {
+      ;(window as Window & { showToast?: (m: string, t: string) => void }).showToast!("تم تحديث الخامة وحد التنبيه", "success")
+    }
   }
 
   const adjust = async (item: ClientInventoryItem, direction: "increase" | "decrease") => {
@@ -87,10 +93,18 @@ export function ClientMaterialsManager() {
     setError(null)
     const res = await clientApi.adjustInventoryItem(clientId, item.id, { direction, quantity: qty, reason })
     if (!res.success) {
-      setError(stockFailureText(res))
+      setError(stockFailureText(res) || res.message || "فشل تعديل الكمية")
       return
     }
+    setAdjustQty((prev) => ({ ...prev, [item.id]: "" }))
+    setAdjustReason((prev) => ({ ...prev, [item.id]: "" }))
     await loadItems(clientId)
+    if (typeof window !== "undefined" && (window as Window & { showToast?: (m: string, t: string) => void }).showToast) {
+      ;(window as Window & { showToast?: (m: string, t: string) => void }).showToast!(
+        direction === "increase" ? `تمت زيادة الكمية بـ ${qty}` : `تم إنقاص الكمية بـ ${qty}`,
+        "success"
+      )
+    }
   }
 
   return (
@@ -145,18 +159,42 @@ export function ClientMaterialsManager() {
             <div className="flex flex-wrap items-center gap-2">
               {editing === item.id ? (
                 <>
-                  <Input className="max-w-[180px]" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                  <Input className="max-w-[120px]" value={editUnit} onChange={(e) => setEditUnit(e.target.value)} />
+                  <Input className="max-w-[180px]" value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="اسم الخامة" />
+                  <Input className="max-w-[120px]" value={editUnit} onChange={(e) => setEditUnit(e.target.value)} placeholder="الوحدة" />
+                  <div className="space-y-1">
+                    <Label className="text-xs text-slate-500">حد التنبيه</Label>
+                    <Input
+                      className="w-24"
+                      type="number"
+                      min={0}
+                      value={editMinAlert}
+                      onChange={(e) => setEditMinAlert(e.target.value)}
+                      placeholder="حد التنبيه"
+                    />
+                  </div>
                   <Button type="button" size="sm" onClick={() => void saveEdit(item)}>حفظ</Button>
                 </>
               ) : (
                 <>
                   <span className="font-semibold text-slate-900">{item.item_name}</span>
                   <span className="text-sm text-slate-600">{item.quantity} {item.unit}</span>
+                  <span className="text-xs text-slate-500">حد التنبيه: {item.min_alert_quantity}</span>
                   {item.is_low_stock ? (
                     <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">مخزون منخفض</span>
                   ) : null}
-                  <Button type="button" size="sm" variant="outline" onClick={() => { setEditing(item.id); setEditName(item.item_name); setEditUnit(item.unit) }}>تعديل</Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setEditing(item.id)
+                      setEditName(item.item_name)
+                      setEditUnit(item.unit)
+                      setEditMinAlert(String(item.min_alert_quantity ?? 0))
+                    }}
+                  >
+                    تعديل
+                  </Button>
                 </>
               )}
             </div>

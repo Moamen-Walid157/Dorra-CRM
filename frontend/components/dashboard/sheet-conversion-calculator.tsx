@@ -175,7 +175,10 @@ export function SheetConversionCalculator() {
     if (q <= 0) return
     const additions = buildBundleItems(typeName, q)
     if (additions.length === 0) {
-      setQuantities((prev) => ({ ...prev, [typeName]: "" }))
+      const msg =
+        "لا توجد مقاسات قابلة للإضافة لهذا النوع — راجع «مقاسات الخامات» وتأكد أن عدد القص من الفرخ (count) أكبر من صفر."
+      setStockError(msg)
+      if ((window as any).showToast) (window as any).showToast(msg, "error")
       return
     }
     const clientId = storeType === "client" && selectedClientId ? Number(selectedClientId) : undefined

@@ -115,13 +115,7 @@ class ClientInventoryController extends Controller
 
     public function adjust(Client $client, ClientInventory $item, Request $request): JsonResponse
     {
-        if (Auth::user()?->role !== 'admin') {
-            return response()->json([
-                'success' => false,
-                'message' => 'تسوية المخزون مسموحة للمدير فقط.',
-            ], 403);
-        }
-
+        // Any authenticated operator on this screen may adjust with a required reason (ledger audit).
         $this->assertOwned($client, $item);
 
         $validated = $request->validate([
