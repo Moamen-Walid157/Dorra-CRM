@@ -947,6 +947,25 @@ export default function NewWorkOrderPage() {
     }
   }, [pdfPageCount, pdfFiles.length])
 
+  const handlePendingPrintJobs = useCallback((jobs: PendingDfePrintJob[]) => {
+    if (jobs.length === 0) return
+    setPendingDfeJobs((prev) => [...prev, ...jobs])
+    setPdfFiles((prev) => {
+      const names = new Set(prev.map((f) => `${f.name}:${f.size}:${f.lastModified}`))
+      let changed = false
+      const merged = [...prev]
+      for (const job of jobs) {
+        const key = `${job.file.name}:${job.file.size}:${job.file.lastModified}`
+        if (!names.has(key)) {
+          names.add(key)
+          merged.push(job.file)
+          changed = true
+        }
+      }
+      return changed ? merged : prev
+    })
+  }, [])
+
   const submitPendingDfeJobs = useCallback(async (): Promise<void> => {
     const jobs = pendingDfeJobsRef.current
     if (jobs.length === 0) return
@@ -1701,32 +1720,7 @@ export default function NewWorkOrderPage() {
                     }
                   }}
                   priceListOverrides={Object.keys(priceListOverrides).length > 0 ? priceListOverrides : null}
-                  onPdfFilesChange={(files) => {
-                    // Keep previously committed files for WO PDF upload; live zone may clear after «اضافة».
-                    if (files.length > 0) {
-                      setPdfFiles((prev) => {
-                        const names = new Set(prev.map((f) => `${f.name}:${f.size}:${f.lastModified}`))
-                        const merged = [...prev]
-                        for (const f of files) {
-                          const key = `${f.name}:${f.size}:${f.lastModified}`
-                          if (!names.has(key)) merged.push(f)
-                        }
-                        return merged
-                      })
-                    }
-                  }}
-                  onPendingPrintJobs={(jobs) => {
-                    setPendingDfeJobs((prev) => [...prev, ...jobs])
-                    setPdfFiles((prev) => {
-                      const names = new Set(prev.map((f) => `${f.name}:${f.size}:${f.lastModified}`))
-                      const merged = [...prev]
-                      for (const job of jobs) {
-                        const key = `${job.file.name}:${job.file.size}:${job.file.lastModified}`
-                        if (!names.has(key)) merged.push(job.file)
-                      }
-                      return merged
-                    })
-                  }}
+                  onPendingPrintJobs={handlePendingPrintJobs}
                   onPageCountChange={setPdfPageCount}
                   hidePrices={hidePrices}
                 />

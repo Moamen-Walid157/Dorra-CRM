@@ -15,7 +15,6 @@ import {
   FolderOpen,
   Loader2,
   Plus,
-  Printer,
   Trash2,
   Upload,
 } from "lucide-react"
@@ -263,10 +262,13 @@ export function WorkOrderView2({
   const [sharedFieldErrors, setSharedFieldErrors] = useState<
     Partial<Record<"printMachineId" | "slovanMachineId", string>>
   >({})
-  const [printSubmitMode, setPrintSubmitMode] = useState<MachinePrintSubmitMode>("queue")
-  const [isSendingToPrinter, setIsSendingToPrinter] = useState(false)
-  const [printSendMessage, setPrintSendMessage] = useState<string | null>(null)
+  /** Always queue (Active) — auto-submitted after work-order save */
+  const printSubmitMode: MachinePrintSubmitMode = "queue"
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const onPdfFilesChangeRef = useRef(onPdfFilesChange)
+  const onPageCountChangeRef = useRef(onPageCountChange)
+  onPdfFilesChangeRef.current = onPdfFilesChange
+  onPageCountChangeRef.current = onPageCountChange
   const folderInputRef = useRef<HTMLInputElement>(null)
   const previewUrlsRef = useRef<Map<string, string>>(new Map())
   const filesZoneRef = useRef<HTMLDivElement>(null)
@@ -310,15 +312,15 @@ export function WorkOrderView2({
   }, [])
 
   useEffect(() => {
-    onPdfFilesChange?.(entries.map((e) => e.file))
+    onPdfFilesChangeRef.current?.(entries.map((e) => e.file))
     if (entries.length === 0 || entries.some((entry) => entry.pages == null)) {
-      onPageCountChange?.(null)
+      onPageCountChangeRef.current?.(null)
       return
     }
     // Total paper sheets (ورق) across files — respects duplex faces + quantity.
     const sheets = entries.reduce((sum, entry) => sum + sheetsForEntry(entry), 0)
-    onPageCountChange?.(sheets > 0 ? sheets : null)
-  }, [entries, onPdfFilesChange, onPageCountChange])
+    onPageCountChangeRef.current?.(sheets > 0 ? sheets : null)
+  }, [entries])
 
   useEffect(() => {
     let cancelled = false
@@ -381,88 +383,6 @@ export function WorkOrderView2({
       })),
     [machines]
   )
-
-  const selectedPrintMachine = useMemo(() => {
-    const id = Number(printMachineId)
-    if (!Number.isFinite(id) || id <= 0) return null
-    return machines.find((m) => m.id === id) ?? null
-  }, [machines, printMachineId])
-
-  const canSendToDfe = Boolean(selectedPrintMachine?.print_connection_enabled)
-
-  const sendFilesToPrinter = useCallback(async () => {
-    if (!selectedPrintMachine) {
-      setSharedFieldErrors((prev) => ({
-        ...prev,
-        printMachineId: "اختر ماكينة الطباعة أولاً",
-      }))
-      scrollToErrorTarget(machinesBarRef.current)
-      return
-    }
-    if (!selectedPrintMachine.print_connection_enabled) {
-      setPrintSendMessage("هذه الماكينة بلا اتصال DFE — فعّله من إعدادات الماكينات.")
-      return
-    }
-    if (entries.length === 0) {
-      setPrintSendMessage("ارفع ملفات PDF أولاً")
-      return
-    }
-    if (entries.some((e) => e.pages == null)) {
-      setPrintSendMessage("انتظر حتى تنتهي قراءة صفحات الملفات")
-      return
-    }
-    const invalidQty = entries.find((e) => e.quantity < 1)
-    if (invalidQty) {
-      setPrintSendMessage(`كمية غير صالحة للملف: ${invalidQty.file.name}`)
-      return
-    }
-
-    setIsSendingToPrinter(true)
-    setPrintSendMessage(null)
-    let okCount = 0
-    const failures: string[] = []
-
-    for (const entry of entries) {
-      const formData = new FormData()
-      formData.append("pdf", entry.file, entry.file.name)
-      formData.append("job_name", entry.file.name.replace(/\.pdf$/i, ""))
-      formData.append("copies", String(Math.max(1, entry.quantity)))
-      formData.append("faces", entry.faces)
-      formData.append("colors", entry.colors || "1")
-      formData.append("submit_mode", printSubmitMode)
-      try {
-        const res = await machineApi.submitPrintJob(selectedPrintMachine.id, formData)
-        if (res.success) okCount += 1
-        else failures.push(`${entry.file.name}: ${res.message || "فشل الإرسال"}`)
-      } catch {
-        failures.push(`${entry.file.name}: تعذر الاتصال بالخادم`)
-      }
-    }
-
-    setIsSendingToPrinter(false)
-    if (failures.length === 0) {
-      const modeLabel =
-        printSubmitMode === "held" ? "محجوز للمشغّل في الطابور" : "في طابور Production Pro"
-      setPrintSendMessage(`تم إرسال ${okCount} ملف(ات) ${modeLabel}`)
-      if (typeof window !== "undefined" && (window as Window & { showToast?: (m: string, t: string) => void }).showToast) {
-        ;(window as Window & { showToast?: (m: string, t: string) => void }).showToast!(
-          `تم إرسال ${okCount} ملف للطابعة`,
-          "success"
-        )
-      }
-    } else {
-      const msg = `نجاح ${okCount} — فشل: ${failures.join(" | ")}`
-      setPrintSendMessage(msg)
-      if (typeof window !== "undefined" && (window as Window & { showToast?: (m: string, t: string) => void }).showToast) {
-        ;(window as Window & { showToast?: (m: string, t: string) => void }).showToast!(msg, "error")
-      }
-    }
-  }, [
-    entries,
-    printSubmitMode,
-    scrollToErrorTarget,
-    selectedPrintMachine,
-  ])
 
   const machineById = useMemo(() => {
     const map = new Map<string, Machine>()
@@ -1310,83 +1230,6 @@ export function WorkOrderView2({
                     <p className="text-[10px] text-red-600">{sharedFieldErrors.slovanMachineId}</p>
                   )}
                 </div>
-              </div>
-
-              {/* HP Production Pro — auto queue on work-order save */}
-              <div className="rounded-xl border border-border bg-slate-50/80 p-3 space-y-3">
-                <div className="min-w-0 space-y-1">
-                  <p className="text-sm font-semibold text-foreground flex items-center gap-1.5">
-                    <Printer className="h-4 w-4 shrink-0" />
-                    إرسال تلقائي للطابعة عند حفظ أمر الشغل
-                  </p>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    بعد «اضافة البنود» ثم حفظ أمر الشغل بنجاح، تُرسل الملفات تلقائياً إلى طابور HP
-                    Production Pro بالمواصفات (كمية · أوجه · ألوان). الافتراضي: طابور تلقائي.
-                    {!canSendToDfe && (
-                      <>
-                        {" "}
-                        فعّل اتصال DFE على الماكينة من شاشة الماكينات أولاً.
-                      </>
-                    )}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                  <label className="flex items-center gap-1.5 text-xs cursor-pointer">
-                    <Checkbox
-                      checked={printSubmitMode === "queue"}
-                      onCheckedChange={(checked) => {
-                        if (checked) setPrintSubmitMode("queue")
-                      }}
-                    />
-                    طابور تلقائي (Active) — افتراضي
-                  </label>
-                  <label className="flex items-center gap-1.5 text-xs cursor-pointer">
-                    <Checkbox
-                      checked={printSubmitMode === "held"}
-                      onCheckedChange={(checked) => {
-                        if (checked) setPrintSubmitMode("held")
-                      }}
-                    />
-                    محجوز للمشغّل (Held)
-                  </label>
-                </div>
-                {entries.length > 0 && canSendToDfe && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="gap-1.5"
-                      disabled={
-                        isSendingToPrinter ||
-                        entries.some((e) => e.pages == null)
-                      }
-                      onClick={() => void sendFilesToPrinter()}
-                    >
-                      {isSendingToPrinter ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Printer className="h-4 w-4" />
-                      )}
-                      {isSendingToPrinter ? "جاري الإرسال..." : "إرسال الآن (اختبار)"}
-                    </Button>
-                    <span className="text-[10px] text-muted-foreground">
-                      اختياري — للحفظ العادي يكفي حفظ أمر الشغل
-                    </span>
-                  </div>
-                )}
-                {printSendMessage && (
-                  <p
-                    className={cn(
-                      "text-xs rounded-md px-2 py-1.5 border",
-                      printSendMessage.includes("فشل") || printSendMessage.includes("بلا اتصال")
-                        ? "text-red-700 bg-red-50 border-red-100"
-                        : "text-emerald-800 bg-emerald-50 border-emerald-100"
-                    )}
-                  >
-                    {printSendMessage}
-                  </p>
-                )}
               </div>
 
               {/* General specs → apply to all files (except quantity) */}
