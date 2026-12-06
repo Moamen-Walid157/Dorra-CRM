@@ -98,6 +98,7 @@ use App\Http\Controllers\Hr\HrPermissionRequestController as HrPermCtrl;
 use App\Http\Controllers\Hr\HrPayrollController as HrPayrollCtrl;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\MachineController;
+use App\Http\Controllers\MachinePrintJobController;
 use App\Http\Controllers\WorkOrderItemController;
 use App\Http\Controllers\MainInventoryController;
 use App\Http\Controllers\InventoryStandController;
@@ -1027,6 +1028,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/machines/{code}/work-orders', [MachineController::class, 'workOrders']);
     Route::put('/machines/{machine}', [MachineController::class, 'update']);
     Route::delete('/machines/{machine}', [MachineController::class, 'destroy']);
+    Route::post('/machines/{machine}/print-jobs', [MachinePrintJobController::class, 'store']);
+    Route::post('/machines/{machine}/print-connection/test', [MachinePrintJobController::class, 'test']);
 
     // --- Work Order Items (عناصر أمر الشغل) ---
     Route::get('/work-orders/{workOrderId}/items', [WorkOrderItemController::class, 'index']);

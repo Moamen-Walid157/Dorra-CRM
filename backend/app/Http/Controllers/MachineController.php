@@ -73,6 +73,13 @@ class MachineController extends Controller
             'slot_count'  => 'nullable|integer|min:5|max:500',
             'step_type'   => self::STEP_TYPES_RULE,
             'price'       => 'nullable|numeric|min:0',
+            'print_connection_enabled' => 'nullable|boolean',
+            'dfe_host' => 'nullable|string|max:120',
+            'share_host' => 'nullable|string|max:120',
+            'jobs_share_name' => 'nullable|string|max:80',
+            'asset_folder' => 'nullable|string|max:80',
+            'jdf_folder' => 'nullable|string|max:80',
+            'jmf_port' => 'nullable|integer|min:1|max:65535',
         ]);
 
         $code = $validated['code'] ?? Machine::makeCode($validated['name']);
@@ -90,6 +97,13 @@ class MachineController extends Controller
             'is_active'   => true,
             'step_type'   => $validated['step_type'] ?? null,
             'price'       => $validated['price'] ?? 0,
+            'print_connection_enabled' => (bool) ($validated['print_connection_enabled'] ?? false),
+            'dfe_host' => $validated['dfe_host'] ?? null,
+            'share_host' => $validated['share_host'] ?? null,
+            'jobs_share_name' => $validated['jobs_share_name'] ?? null,
+            'asset_folder' => $validated['asset_folder'] ?? null,
+            'jdf_folder' => $validated['jdf_folder'] ?? null,
+            'jmf_port' => $validated['jmf_port'] ?? null,
         ]);
 
         $slotCount = $validated['slot_count'] ?? 20;
@@ -119,6 +133,13 @@ class MachineController extends Controller
             'is_active'   => 'sometimes|boolean',
             'step_type'   => self::STEP_TYPES_RULE,
             'price'       => 'nullable|numeric|min:0',
+            'print_connection_enabled' => 'nullable|boolean',
+            'dfe_host' => 'nullable|string|max:120',
+            'share_host' => 'nullable|string|max:120',
+            'jobs_share_name' => 'nullable|string|max:80',
+            'asset_folder' => 'nullable|string|max:80',
+            'jdf_folder' => 'nullable|string|max:80',
+            'jmf_port' => 'nullable|integer|min:1|max:65535',
         ]);
         $machine->update($validated);
         return response()->json(['success' => true, 'data' => $machine]);

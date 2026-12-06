@@ -1,0 +1,406 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Machine;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+use RuntimeException;
+
+/**
+ * Submit PDFs to HP Production Pro DFE the same way as Dorra - printer/Send-FirstJob.ps1:
+ * 1) Optional JMF KnownDevices / QueueStatus probe
+ * 2) Copy asset onto the Jobs share
+ * 3) Atomically stage+rename a JDF ticket into the JDF hot folder
+ */
+final class HpDfePrintService
+{
+    public const MODE_QUEUE = 'queue';
+
+    public const MODE_HELD = 'held';
+
+    /**
+     * @return array{
+     *   ok: bool,
+     *   job_id: string,
+     *   job_name: string,
+     *   copies: int,
+     *   faces: string,
+     *   colors: string,
+     *   submit_mode: string,
+     *   asset_unc: string,
+     *   jdf_unc: string,
+     *   jmf?: array{ok: bool, status: int|null, message: string}
+     * }
+     */
+    public function submitPdf(
+        Machine $machine,
+        UploadedFile|string $pdf,
+        string $jobName,
+        int $copies = 1,
+        string $faces = '1',
+        string $colors = '1',
+        string $submitMode = self::MODE_QUEUE,
+        ?string $originalFilename = null
+    ): array {
+        $cfg = $this->resolveConnection($machine);
+        if (! $cfg['enabled']) {
+            throw new RuntimeException('اتصال الطابعة غير مفعّل لهذه الماكينة.');
+        }
+        if ($cfg['dfe_host'] === '' && $cfg['share_host'] === '' && $cfg['jobs_root'] === '') {
+            throw new RuntimeException('عنوان الـ DFE أو مسار مجلد Jobs غير مضبوط على الماكينة.');
+        }
+
+        $copies = max(1, $copies);
+        $faces = $faces === '2' ? '2' : '1';
+        $submitMode = $submitMode === self::MODE_HELD ? self::MODE_HELD : self::MODE_QUEUE;
+        $jobName = $this->sanitizeJobName($jobName !== '' ? $jobName : 'Dorra-Job');
+        $jobId = preg_replace('/[^A-Za-z0-9]/', '', $jobName) . '-' . now()->format('YmdHis');
+        $remoteName = $this->safeRemotePdfName($originalFilename, $jobId);
+
+        $localPath = $pdf instanceof UploadedFile ? $pdf->getRealPath() : $pdf;
+        if (! is_string($localPath) || $localPath === '' || ! is_file($localPath)) {
+            throw new RuntimeException('ملف PDF غير صالح.');
+        }
+
+        $jmf = null;
+        if ($cfg['dfe_host'] !== '') {
+            $jmf = $this->probeJmf($cfg['dfe_host'], (int) $cfg['jmf_port']);
+        }
+
+        $jobsRoot = $cfg['jobs_root'];
+        if ($jobsRoot === '') {
+            throw new RuntimeException('تعذر بناء مسار مجلد Jobs. اضبط share_host أو HP_DFE_JOBS_ROOT.');
+        }
+        if (! is_dir($jobsRoot)) {
+            throw new RuntimeException("لا يمكن فتح مجلد Jobs: {$jobsRoot}");
+        }
+
+        $assetDir = $this->joinPath($jobsRoot, $cfg['asset_folder']);
+        $jdfDir = $this->joinPath($jobsRoot, $cfg['jdf_folder']);
+        if (! is_dir($jdfDir)) {
+            throw new RuntimeException("مجلد JDF الساخن غير موجود: {$jdfDir}");
+        }
+        if (! is_dir($assetDir) && ! @mkdir($assetDir, 0775, true) && ! is_dir($assetDir)) {
+            throw new RuntimeException("تعذر إنشاء مجلد الأصول: {$assetDir}");
+        }
+
+        $assetPath = $this->joinPath($assetDir, $remoteName);
+        if (! @copy($localPath, $assetPath)) {
+            throw new RuntimeException("فشل نسخ الملف إلى {$assetPath}");
+        }
+
+        $fileUrl = $this->buildFileUrl($cfg['share_host'], $cfg['jobs_share_name'], $cfg['asset_folder'], $remoteName);
+        $jdf = $this->buildJdf(
+            $jobId,
+            $jobName,
+            $fileUrl,
+            $copies,
+            $faces,
+            $colors,
+            $submitMode
+        );
+
+        $stagedJdf = $this->joinPath($assetDir, $jobId . '.jdf');
+        $remoteJdf = $this->joinPath($jdfDir, $jobId . '.jdf');
+        if (@file_put_contents($stagedJdf, $jdf) === false) {
+            throw new RuntimeException("فشل كتابة تذكرة JDF المؤقتة: {$stagedJdf}");
+        }
+        if (! @rename($stagedJdf, $remoteJdf)) {
+            // Cross-volume rename can fail; fall back to copy+unlink.
+            if (! @copy($stagedJdf, $remoteJdf) || ! @unlink($stagedJdf)) {
+                throw new RuntimeException("فشل نقل تذكرة JDF إلى المجلد الساخن: {$remoteJdf}");
+            }
+        }
+
+        Log::info('HP DFE print job submitted', [
+            'machine_id' => $machine->id,
+            'job_id' => $jobId,
+            'copies' => $copies,
+            'faces' => $faces,
+            'colors' => $colors,
+            'submit_mode' => $submitMode,
+            'asset' => $assetPath,
+            'jdf' => $remoteJdf,
+        ]);
+
+        return [
+            'ok' => true,
+            'job_id' => $jobId,
+            'job_name' => $jobName,
+            'copies' => $copies,
+            'faces' => $faces,
+            'colors' => $colors,
+            'submit_mode' => $submitMode,
+            'asset_unc' => $assetPath,
+            'jdf_unc' => $remoteJdf,
+            'jmf' => $jmf,
+        ];
+    }
+
+    /**
+     * @return array{ok: bool, status: int|null, message: string, body?: string}
+     */
+    public function testConnection(Machine $machine): array
+    {
+        $cfg = $this->resolveConnection($machine);
+        if ($cfg['dfe_host'] === '') {
+            return [
+                'ok' => false,
+                'status' => null,
+                'message' => 'عنوان الـ DFE غير مضبوط.',
+            ];
+        }
+
+        $probe = $this->probeJmf($cfg['dfe_host'], (int) $cfg['jmf_port']);
+        $jobsRoot = $cfg['jobs_root'];
+        $shareOk = $jobsRoot !== '' && is_dir($jobsRoot);
+        $jdfOk = $shareOk && is_dir($this->joinPath($jobsRoot, $cfg['jdf_folder']));
+
+        $parts = [$probe['message']];
+        $parts[] = $shareOk ? "مجلد Jobs متاح: {$jobsRoot}" : 'مجلد Jobs غير متاح من هذا السيرفر';
+        $parts[] = $jdfOk ? 'مجلد JDF موجود' : 'مجلد JDF غير موجود';
+
+        return [
+            'ok' => $probe['ok'] && $shareOk && $jdfOk,
+            'status' => $probe['status'],
+            'message' => implode(' — ', $parts),
+            'body' => $probe['body'] ?? null,
+        ];
+    }
+
+    /**
+     * @return array{
+     *   enabled: bool,
+     *   dfe_host: string,
+     *   share_host: string,
+     *   jobs_share_name: string,
+     *   asset_folder: string,
+     *   jdf_folder: string,
+     *   jmf_port: int,
+     *   jobs_root: string
+     * }
+     */
+    public function resolveConnection(Machine $machine): array
+    {
+        $dfeHost = trim((string) ($machine->dfe_host ?: env('HP_DFE_HOST', '')));
+        $shareHost = trim((string) ($machine->share_host ?: env('HP_DFE_SHARE_HOST', $dfeHost)));
+        $jobsShareName = trim((string) ($machine->jobs_share_name ?: env('HP_DFE_JOBS_SHARE', 'Jobs'))) ?: 'Jobs';
+        $assetFolder = trim((string) ($machine->asset_folder ?: env('HP_DFE_ASSET_FOLDER', 'DorraCRM'))) ?: 'DorraCRM';
+        $jdfFolder = trim((string) ($machine->jdf_folder ?: env('HP_DFE_JDF_FOLDER', 'JDF'))) ?: 'JDF';
+        $jmfPort = (int) ($machine->jmf_port ?: env('HP_DFE_JMF_PORT', 8080));
+        if ($jmfPort < 1 || $jmfPort > 65535) {
+            $jmfPort = 8080;
+        }
+
+        $jobsRootOverride = trim((string) env('HP_DFE_JOBS_ROOT', ''));
+        $jobsRoot = $jobsRootOverride !== ''
+            ? rtrim(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $jobsRootOverride), DIRECTORY_SEPARATOR)
+            : ($shareHost !== '' ? '\\\\' . $shareHost . '\\' . $jobsShareName : '');
+
+        return [
+            'enabled' => (bool) $machine->print_connection_enabled,
+            'dfe_host' => $dfeHost,
+            'share_host' => $shareHost,
+            'jobs_share_name' => $jobsShareName,
+            'asset_folder' => $assetFolder,
+            'jdf_folder' => $jdfFolder,
+            'jmf_port' => $jmfPort,
+            'jobs_root' => $jobsRoot,
+        ];
+    }
+
+    /**
+     * @return array{ok: bool, status: int|null, message: string, body?: string}
+     */
+    private function probeJmf(string $dfeHost, int $port): array
+    {
+        $url = sprintf('http://%s:%d/dpp/jmf/dfe', $dfeHost, $port);
+        $stamp = now('UTC')->format('Y-m-d\TH:i:s\Z');
+        $body = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<JMF xmlns="http://www.CIP4.org/JDFSchema_1_1" SenderID="DorraCRM" TimeStamp="{$stamp}" Version="1.4">
+  <Query ID="q-KnownDevices" Type="KnownDevices"/>
+</JMF>
+XML;
+
+        try {
+            $response = Http::timeout(12)
+                ->withBody($body, 'application/vnd.cip4-jmf+xml')
+                ->post($url);
+
+            $text = (string) $response->body();
+            $ok = $response->successful() && Str::contains($text, 'ReturnCode="0"');
+            if (! $ok) {
+                $queue = $this->probeQueueStatus($url);
+                if ($queue['ok']) {
+                    return $queue;
+                }
+            }
+
+            return [
+                'ok' => $ok,
+                'status' => $response->status(),
+                'message' => $ok
+                    ? 'DFE ردّ ReturnCode 0 على KnownDevices'
+                    : 'KnownDevices لم يُرجع ReturnCode 0 — راجع JMF والمنفذ ' . $port,
+                'body' => $text,
+            ];
+        } catch (\Throwable $e) {
+            Log::warning('HP DFE JMF probe failed', ['host' => $dfeHost, 'error' => $e->getMessage()]);
+
+            return [
+                'ok' => false,
+                'status' => null,
+                'message' => 'تعذر الوصول لـ JMF: ' . $e->getMessage(),
+            ];
+        }
+    }
+
+    /**
+     * @return array{ok: bool, status: int|null, message: string, body?: string}
+     */
+    private function probeQueueStatus(string $jmfUrl): array
+    {
+        $stamp = now('UTC')->format('Y-m-d\TH:i:s\Z');
+        $body = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<JMF xmlns="http://www.CIP4.org/JDFSchema_1_1" SenderID="DorraCRM" TimeStamp="{$stamp}" Version="1.4">
+  <Query ID="q-QueueStatus" Type="QueueStatus"/>
+</JMF>
+XML;
+
+        try {
+            $response = Http::timeout(12)
+                ->withBody($body, 'application/vnd.cip4-jmf+xml')
+                ->post($jmfUrl);
+            $text = (string) $response->body();
+            $ok = $response->successful() && Str::contains($text, 'ReturnCode="0"');
+
+            return [
+                'ok' => $ok,
+                'status' => $response->status(),
+                'message' => $ok
+                    ? 'DFE ردّ ReturnCode 0 على QueueStatus'
+                    : 'QueueStatus لم ينجح',
+                'body' => $text,
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'ok' => false,
+                'status' => null,
+                'message' => 'QueueStatus فشل: ' . $e->getMessage(),
+            ];
+        }
+    }
+
+    private function buildJdf(
+        string $jobId,
+        string $jobName,
+        string $fileUrl,
+        int $copies,
+        string $faces,
+        string $colors,
+        string $submitMode
+    ): string {
+        $activation = $submitMode === self::MODE_HELD ? 'Held' : 'Active';
+        $sides = $faces === '2' ? 'TwoSidedFlipY' : 'OneSidedFront';
+        $processColorModel = $this->isMonochrome($colors) ? 'DeviceGray' : 'DeviceCMYK';
+        $colorLabel = $this->colorsLabel($colors);
+        $safeName = $this->xmlEscape($jobName . ' · ' . $colorLabel . ' · ' . ($faces === '2' ? 'وجهين' : 'وجه واحد'));
+        $safeUrl = $this->xmlEscape($fileUrl);
+        $safeJobId = $this->xmlEscape($jobId);
+
+        return <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<JDF xmlns="http://www.CIP4.org/JDFSchema_1_1" Activation="{$activation}" DescriptiveName="{$safeName}" ID="{$safeJobId}" JobID="{$safeJobId}" JobPartID="{$safeJobId}" Status="Ready" Type="Combined" Types="DigitalPrinting" Version="1.3">
+  <Comment Name="DorraCRM">colors={$this->xmlEscape($colors)}; faces={$faces}; copies={$copies}; mode={$submitMode}</Comment>
+  <ResourcePool>
+    <RunList Class="Parameter" ID="RL001" Status="Available">
+      <LayoutElement>
+        <FileSpec MimeType="application/pdf" URL="{$safeUrl}"/>
+      </LayoutElement>
+    </RunList>
+    <Component Class="Quantity" ComponentType="FinalProduct" ID="CO001" Status="Unavailable"/>
+    <DigitalPrintingParams Class="Parameter" ID="DPP001" Status="Available" Sides="{$sides}"/>
+    <ColorantControl Class="Parameter" ID="CC001" Status="Available" ProcessColorModel="{$processColorModel}"/>
+  </ResourcePool>
+  <ResourceLinkPool>
+    <RunListLink Usage="Input" rRef="RL001"/>
+    <DigitalPrintingParamsLink Usage="Input" rRef="DPP001"/>
+    <ColorantControlLink Usage="Input" rRef="CC001"/>
+    <ComponentLink Amount="{$copies}" Usage="Output" rRef="CO001"/>
+  </ResourceLinkPool>
+</JDF>
+XML;
+    }
+
+    private function buildFileUrl(string $shareHost, string $jobsShareName, string $assetFolder, string $remoteName): string
+    {
+        // Same shape as Dorra Send-FirstJob.ps1: file://HOST/Jobs/Folder/file.pdf
+        $host = $shareHost !== '' ? $shareHost : 'localhost';
+
+        return sprintf(
+            'file://%s/%s/%s/%s',
+            $host,
+            str_replace('\\', '/', $jobsShareName),
+            str_replace('\\', '/', $assetFolder),
+            str_replace('\\', '/', $remoteName)
+        );
+    }
+
+    private function isMonochrome(string $colors): bool
+    {
+        $c = strtolower(trim($colors));
+
+        return $c === 'black' || $c === 'اسود' || $c === 'أسود';
+    }
+
+    private function colorsLabel(string $colors): string
+    {
+        $map = [
+            '1' => 'لون واحد',
+            '2' => '2 لون',
+            '3' => '3 لون',
+            '4' => '4 لون',
+            '5' => '5 لون',
+            '6' => '6 لون',
+            '7' => '7 لون',
+            'black' => 'اسود',
+            'inkjet' => 'انك جيت',
+        ];
+
+        return $map[$colors] ?? $colors;
+    }
+
+    private function sanitizeJobName(string $name): string
+    {
+        $name = trim(preg_replace('/\s+/u', ' ', $name) ?? $name);
+        $name = Str::limit($name, 80, '');
+
+        return $name !== '' ? $name : 'Dorra-Job';
+    }
+
+    private function safeRemotePdfName(?string $originalFilename, string $jobId): string
+    {
+        $base = $originalFilename
+            ? pathinfo($originalFilename, PATHINFO_FILENAME)
+            : $jobId;
+        $base = preg_replace('/[^A-Za-z0-9._-]+/', '_', (string) $base) ?: $jobId;
+        $base = Str::limit($base, 60, '');
+
+        return $base . '-' . substr($jobId, -8) . '.pdf';
+    }
+
+    private function xmlEscape(string $value): string
+    {
+        return htmlspecialchars($value, ENT_QUOTES | ENT_XML1, 'UTF-8');
+    }
+
+    private function joinPath(string $base, string $child): string
+    {
+        return rtrim($base, "\\/") . DIRECTORY_SEPARATOR . ltrim($child, "\\/");
+    }
+}

@@ -7,10 +7,29 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Machine extends Model
 {
-    protected $fillable = ['name', 'code', 'color', 'description', 'is_active', 'printer_group_id', 'step_type', 'price'];
-    protected $casts    = [
+    protected $fillable = [
+        'name',
+        'code',
+        'color',
+        'description',
+        'is_active',
+        'printer_group_id',
+        'step_type',
+        'price',
+        'print_connection_enabled',
+        'dfe_host',
+        'share_host',
+        'jobs_share_name',
+        'asset_folder',
+        'jdf_folder',
+        'jmf_port',
+    ];
+
+    protected $casts = [
         'is_active' => 'boolean',
-        'price'     => 'decimal:2',
+        'price' => 'decimal:2',
+        'print_connection_enabled' => 'boolean',
+        'jmf_port' => 'integer',
     ];
 
     public function printerGroup(): BelongsTo

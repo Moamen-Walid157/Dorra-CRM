@@ -9,7 +9,8 @@ import { Card, CardContent } from "@/components/ui/card"
 import { AdvancedDataTable } from "./advanced-data-table"
 import { DeleteDialog } from "./delete-dialog"
 import { machineApi, type Machine, type MachineStepType } from "@/lib/api"
-import { Plus } from "lucide-react"
+import { Plus, Printer } from "lucide-react"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogContent,
@@ -38,6 +39,29 @@ interface FormData {
   step_type: MachineStepType
   slot_count: string
   price: string
+  print_connection_enabled: boolean
+  dfe_host: string
+  share_host: string
+  jobs_share_name: string
+  asset_folder: string
+  jdf_folder: string
+  jmf_port: string
+}
+
+const EMPTY_FORM: FormData = {
+  name: "",
+  color: "#6366f1",
+  description: "",
+  step_type: "طباعة",
+  slot_count: "25",
+  price: "0",
+  print_connection_enabled: false,
+  dfe_host: "",
+  share_host: "",
+  jobs_share_name: "Jobs",
+  asset_folder: "DorraCRM",
+  jdf_folder: "JDF",
+  jmf_port: "8080",
 }
 
 export function MachinesManager() {
@@ -46,15 +70,9 @@ export function MachinesManager() {
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [editingMachine, setEditingMachine] = useState<Machine | null>(null)
   const [deletingMachine, setDeletingMachine] = useState<Machine | null>(null)
-  const [formData, setFormData] = useState<FormData>({
-    name: "",
-    color: "#6366f1",
-    description: "",
-    step_type: "طباعة",
-    slot_count: "25",
-    price: "0",
-  })
+  const [formData, setFormData] = useState<FormData>(EMPTY_FORM)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isTestingConnection, setIsTestingConnection] = useState(false)
 
   const loadMachines = async () => {
     setIsLoading(true)
@@ -72,7 +90,7 @@ export function MachinesManager() {
 
   const handleAdd = () => {
     setEditingMachine(null)
-    setFormData({ name: "", color: "#6366f1", description: "", step_type: "طباعة", slot_count: "25", price: "0" })
+    setFormData({ ...EMPTY_FORM })
     setIsDialogOpen(true)
   }
 
@@ -87,6 +105,13 @@ export function MachinesManager() {
       step_type:   st && STEP_TYPE_OPTIONS.includes(st as MachineStepType) ? (st as MachineStepType) : "طباعة",
       slot_count:  "25",
       price:       Number.isFinite(p) ? String(p) : "0",
+      print_connection_enabled: Boolean(machine.print_connection_enabled),
+      dfe_host: machine.dfe_host ?? "",
+      share_host: machine.share_host ?? "",
+      jobs_share_name: machine.jobs_share_name ?? "Jobs",
+      asset_folder: machine.asset_folder ?? "DorraCRM",
+      jdf_folder: machine.jdf_folder ?? "JDF",
+      jmf_port: machine.jmf_port != null ? String(machine.jmf_port) : "8080",
     })
     setIsDialogOpen(true)
   }
@@ -102,6 +127,22 @@ export function MachinesManager() {
       return
     }
     const priceToSend = Number.isNaN(priceNum) ? 0 : priceNum
+    const jmfPortNum = parseInt(formData.jmf_port, 10)
+    const connectionPayload = {
+      print_connection_enabled: formData.print_connection_enabled,
+      dfe_host: formData.dfe_host.trim() || null,
+      share_host: formData.share_host.trim() || null,
+      jobs_share_name: formData.jobs_share_name.trim() || null,
+      asset_folder: formData.asset_folder.trim() || null,
+      jdf_folder: formData.jdf_folder.trim() || null,
+      jmf_port: Number.isFinite(jmfPortNum) && jmfPortNum > 0 ? jmfPortNum : null,
+    }
+    if (formData.print_connection_enabled && !formData.dfe_host.trim() && !formData.share_host.trim()) {
+      if ((window as any).showToast) {
+        ;(window as any).showToast("أدخل عنوان الـ DFE أو Share host لتفعيل الاتصال", "error")
+      }
+      return
+    }
     setIsSubmitting(true)
     try {
       if (editingMachine) {
@@ -111,6 +152,7 @@ export function MachinesManager() {
           description: formData.description.trim() || null,
           step_type:   formData.step_type,
           price:       priceToSend,
+          ...connectionPayload,
         } as Partial<Machine>)
         if (res.success) {
           if ((window as any).showToast) (window as any).showToast("تم التحديث بنجاح", "success")
@@ -128,6 +170,7 @@ export function MachinesManager() {
           step_type:   formData.step_type,
           slot_count:  count,
           price:       priceToSend,
+          ...connectionPayload,
         })
         if (res.success) {
           if ((window as any).showToast) (window as any).showToast("تم إضافة الماكينة بنجاح", "success")
@@ -141,6 +184,26 @@ export function MachinesManager() {
       if ((window as any).showToast) (window as any).showToast("حدث خطأ أثناء الحفظ", "error")
     } finally {
       setIsSubmitting(false)
+    }
+  }
+
+  const handleTestConnection = async () => {
+    if (!editingMachine) {
+      if ((window as any).showToast) {
+        ;(window as any).showToast("احفظ الماكينة أولاً ثم اختبر الاتصال", "error")
+      }
+      return
+    }
+    setIsTestingConnection(true)
+    try {
+      const res = await machineApi.testPrintConnection(editingMachine.id)
+      if ((window as any).showToast) {
+        ;(window as any).showToast(res.message || (res.success ? "الاتصال ناجح" : "فشل الاتصال"), res.success ? "success" : "error")
+      }
+    } catch {
+      if ((window as any).showToast) (window as any).showToast("تعذر اختبار الاتصال", "error")
+    } finally {
+      setIsTestingConnection(false)
     }
   }
 
@@ -215,7 +278,7 @@ export function MachinesManager() {
 
       {/* Add / Edit Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="bg-background border-border">
+        <DialogContent className="bg-background border-border max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-foreground">
               {editingMachine ? "تعديل الماكينة" : "إضافة ماكينة جديدة"}
@@ -325,6 +388,106 @@ export function MachinesManager() {
                 className="bg-background border-border text-foreground"
               />
             </div>
+
+            {/* HP Production Pro / Indigo DFE — same as Dorra - printer Send-FirstJob */}
+            {(formData.step_type === "طباعة" || formData.print_connection_enabled) && (
+              <div className="space-y-3 rounded-xl border border-border bg-muted/40 p-3">
+                <div className="flex items-start gap-2">
+                  <Printer className="h-4 w-4 mt-0.5 text-foreground shrink-0" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
+                      <Checkbox
+                        checked={formData.print_connection_enabled}
+                        onCheckedChange={(v) =>
+                          setFormData({ ...formData, print_connection_enabled: !!v })
+                        }
+                      />
+                      اتصال تلقائي بـ HP Production Pro (بدون أوامر يدوية)
+                    </label>
+                    <p className="text-[11px] text-muted-foreground leading-relaxed">
+                      ينسخ PDF إلى مجلد Jobs ويسقط تذكرة JDF في المجلد الساخن — نفس أسلوب Dorra printer.
+                    </p>
+                  </div>
+                </div>
+                {formData.print_connection_enabled && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-muted-foreground">DFE host (IP)</Label>
+                      <Input
+                        value={formData.dfe_host}
+                        onChange={(e) => setFormData({ ...formData, dfe_host: e.target.value })}
+                        placeholder="192.168.0.253"
+                        className="bg-background border-border"
+                        dir="ltr"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-muted-foreground">Share host</Label>
+                      <Input
+                        value={formData.share_host}
+                        onChange={(e) => setFormData({ ...formData, share_host: e.target.value })}
+                        placeholder="نفس الـ DFE أو اسم الـ NAS"
+                        className="bg-background border-border"
+                        dir="ltr"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-muted-foreground">Jobs share</Label>
+                      <Input
+                        value={formData.jobs_share_name}
+                        onChange={(e) => setFormData({ ...formData, jobs_share_name: e.target.value })}
+                        placeholder="Jobs"
+                        className="bg-background border-border"
+                        dir="ltr"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-muted-foreground">JMF port</Label>
+                      <Input
+                        value={formData.jmf_port}
+                        onChange={(e) => setFormData({ ...formData, jmf_port: e.target.value })}
+                        placeholder="8080"
+                        className="bg-background border-border"
+                        dir="ltr"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-muted-foreground">مجلد الأصول</Label>
+                      <Input
+                        value={formData.asset_folder}
+                        onChange={(e) => setFormData({ ...formData, asset_folder: e.target.value })}
+                        placeholder="DorraCRM"
+                        className="bg-background border-border"
+                        dir="ltr"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-muted-foreground">مجلد JDF الساخن</Label>
+                      <Input
+                        value={formData.jdf_folder}
+                        onChange={(e) => setFormData({ ...formData, jdf_folder: e.target.value })}
+                        placeholder="JDF"
+                        className="bg-background border-border"
+                        dir="ltr"
+                      />
+                    </div>
+                    {editingMachine && (
+                      <div className="sm:col-span-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isTestingConnection || isSubmitting}
+                          onClick={() => void handleTestConnection()}
+                        >
+                          {isTestingConnection ? "جاري الاختبار..." : "اختبار الاتصال (JMF + Jobs)"}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <DialogFooter>

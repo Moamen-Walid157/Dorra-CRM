@@ -4497,11 +4497,34 @@ export interface Machine {
   /** Production step category from DB (e.g. طباعة، سلوفان، تعليف / تغليف) */
   step_type?: string | null
   price?: number | string
+  /** HP Production Pro DFE hot-folder connection (Dorra printer flow) */
+  print_connection_enabled?: boolean
+  dfe_host?: string | null
+  share_host?: string | null
+  jobs_share_name?: string | null
+  asset_folder?: string | null
+  jdf_folder?: string | null
+  jmf_port?: number | null
   sub_inventory_slots_count?: number
   reserved_slots_count?: number
   active_items_count?: number
   created_at: string
   updated_at: string
+}
+
+export type MachinePrintSubmitMode = "queue" | "held"
+
+export interface MachinePrintJobResult {
+  ok: boolean
+  job_id: string
+  job_name: string
+  copies: number
+  faces: string
+  colors: string
+  submit_mode: MachinePrintSubmitMode
+  asset_unc: string
+  jdf_unc: string
+  jmf?: { ok: boolean; status: number | null; message: string }
 }
 
 export interface MachineInventorySlot {
@@ -4733,10 +4756,15 @@ export const machineApi = {
     apiClient.get<MachineWithSlots>(`/machines/${code}/slots`),
   getMachineQueue: (code: string): Promise<ApiResponse<MachineQueueItem[]>> =>
     apiClient.get<MachineQueueItem[]>(`/machines/${code}/machine-queue`),
-  create:      (data: { name: string; code?: string; color?: string; description?: string; slot_count?: number; step_type?: string | null; price?: number }): Promise<ApiResponse<Machine>> =>
+  create:      (data: { name: string; code?: string; color?: string; description?: string; slot_count?: number; step_type?: string | null; price?: number; print_connection_enabled?: boolean; dfe_host?: string | null; share_host?: string | null; jobs_share_name?: string | null; asset_folder?: string | null; jdf_folder?: string | null; jmf_port?: number | null }): Promise<ApiResponse<Machine>> =>
     apiClient.post<Machine>('/machines', data),
   update:      (id: number, data: Partial<Machine>):   Promise<ApiResponse<Machine>>             => apiClient.put<Machine>(`/machines/${id}`, data),
   delete:      (id: number):                            Promise<ApiResponse<void>>                => apiClient.delete<void>(`/machines/${id}`),
+  /** Submit PDF to HP Production Pro via JDF hot folder (quantity / faces / colors). */
+  submitPrintJob: (machineId: number, formData: FormData): Promise<ApiResponse<MachinePrintJobResult>> =>
+    apiClient.postFormData<MachinePrintJobResult>(`/machines/${machineId}/print-jobs`, formData),
+  testPrintConnection: (machineId: number): Promise<ApiResponse<{ ok: boolean; status: number | null; message: string }>> =>
+    apiClient.post<{ ok: boolean; status: number | null; message: string }>(`/machines/${machineId}/print-connection/test`, {}),
 }
 
 export const workOrderItemApi = {
