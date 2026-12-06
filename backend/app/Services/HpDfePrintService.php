@@ -106,16 +106,32 @@ final class HpDfePrintService
             (string) $cfg['press_queue']
         );
 
-        $stagedJdf = $this->joinPath($assetDir, $jobId . '.jdf');
+        // Keep a durable JDF copy next to the PDF (for JMF SubmitQueueEntry), then
+        // atomically drop a copy into the DFE hot folder.
+        $assetJdf = $this->joinPath($assetDir, $jobId . '.jdf');
         $remoteJdf = $this->joinPath($jdfDir, $jobId . '.jdf');
-        if (@file_put_contents($stagedJdf, $jdf) === false) {
-            throw new RuntimeException("فشل كتابة تذكرة JDF المؤقتة: {$stagedJdf}");
+        if (@file_put_contents($assetJdf, $jdf) === false) {
+            throw new RuntimeException("فشل كتابة تذكرة JDF: {$assetJdf}");
+        }
+        $stagedJdf = $this->joinPath($assetDir, $jobId . '.hot.jdf');
+        if (@copy($assetJdf, $stagedJdf) === false) {
+            throw new RuntimeException("فشل تجهيز تذكرة JDF للمجلد الساخن");
         }
         if (! @rename($stagedJdf, $remoteJdf)) {
-            // Cross-volume rename can fail; fall back to copy+unlink.
             if (! @copy($stagedJdf, $remoteJdf) || ! @unlink($stagedJdf)) {
                 throw new RuntimeException("فشل نقل تذكرة JDF إلى المجلد الساخن: {$remoteJdf}");
             }
+        }
+
+        $jdfFileUrl = $this->buildFileUrl($cfg['share_host'], $cfg['jobs_share_name'], $cfg['asset_folder'], $jobId . '.jdf');
+        $queueSubmit = null;
+        if ((bool) $cfg['auto_send_to_press'] && $submitMode !== self::MODE_HELD && $cfg['dfe_host'] !== '') {
+            $queueSubmit = $this->submitQueueEntryToPress(
+                $cfg['dfe_host'],
+                (int) $cfg['jmf_port'],
+                (string) $cfg['press_jmf_device_id'],
+                $jdfFileUrl
+            );
         }
 
         Log::info('HP DFE print job submitted', [
@@ -130,6 +146,7 @@ final class HpDfePrintService
             'press_queue' => $cfg['press_queue'],
             'asset' => $assetPath,
             'jdf' => $remoteJdf,
+            'queue_submit' => $queueSubmit,
         ]);
 
         return [
@@ -146,6 +163,7 @@ final class HpDfePrintService
             'asset_unc' => $assetPath,
             'jdf_unc' => $remoteJdf,
             'jmf' => $jmf,
+            'queue_submit' => $queueSubmit,
         ];
     }
 
@@ -230,8 +248,17 @@ final class HpDfePrintService
         if ($autoSend === null) {
             $autoSend = filter_var(env('HP_DFE_AUTO_SEND_TO_PRESS', true), FILTER_VALIDATE_BOOLEAN);
         }
-        $pressDeviceId = trim((string) ($machine->press_device_id ?: env('HP_DFE_PRESS_DEVICE_ID', 'HPI7800')));
-        $pressQueue = trim((string) ($machine->press_queue ?: env('HP_DFE_PRESS_QUEUE', 'Print'))) ?: 'Print';
+        // Destination device MUST match Production Pro "Network Location".
+        // For a Press Controller that is usually the Host IP (not DeviceID HPI7800).
+        $pressDeviceId = trim((string) ($machine->press_device_id ?: env('HP_DFE_PRESS_DEVICE_ID', '')));
+        if ($pressDeviceId === '') {
+            $pressDeviceId = $dfeHost !== '' ? $dfeHost : '192.168.0.253';
+        }
+        $pressQueue = $this->normalizePressQueue(
+            (string) ($machine->press_queue ?: env('HP_DFE_PRESS_QUEUE', 'Print'))
+        );
+        // JMF path device id (prodflow/jmf/{id}) — from KnownDevices DeviceID.
+        $pressJmfDeviceId = trim((string) env('HP_DFE_PRESS_JMF_DEVICE_ID', 'HPI7800')) ?: 'HPI7800';
 
         // Priority: machine.jobs_root → HP_DFE_JOBS_ROOT → UNC \\share_host\Jobs
         $jobsRootOverride = trim((string) ($machine->jobs_root ?: env('HP_DFE_JOBS_ROOT', '')));
@@ -268,7 +295,78 @@ final class HpDfePrintService
             'auto_send_to_press' => (bool) $autoSend,
             'press_device_id' => $pressDeviceId,
             'press_queue' => $pressQueue,
+            'press_jmf_device_id' => $pressJmfDeviceId,
         ];
+    }
+
+    /**
+     * Push the ticket onto the press queue via JMF (avoids Master Jobs drag-drop).
+     *
+     * @return array{ok: bool, status: int|null, message: string, url: string, body?: string}
+     */
+    private function submitQueueEntryToPress(
+        string $dfeHost,
+        int $port,
+        string $pressJmfDeviceId,
+        string $jdfFileUrl
+    ): array {
+        $urls = array_values(array_unique(array_filter([
+            sprintf('http://%s:%d/prodflow/jmf/%s', $dfeHost, $port, rawurlencode($pressJmfDeviceId)),
+            sprintf('http://%s:%d/dpp/jmf/dfe', $dfeHost, $port),
+        ])));
+
+        $stamp = now('UTC')->format('Y-m-d\TH:i:s\Z');
+        $safeUrl = $this->xmlEscape($jdfFileUrl);
+        $body = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<JMF xmlns="http://www.CIP4.org/JDFSchema_1_1" SenderID="DorraCRM" TimeStamp="{$stamp}" Version="1.4">
+  <Command ID="c-SubmitQueueEntry" Type="SubmitQueueEntry">
+    <QueueSubmissionParams URL="{$safeUrl}" Priority="50" Hold="false"/>
+  </Command>
+</JMF>
+XML;
+
+        $last = [
+            'ok' => false,
+            'status' => null,
+            'message' => 'لم يتم إرسال SubmitQueueEntry',
+            'url' => $urls[0] ?? '',
+        ];
+
+        foreach ($urls as $url) {
+            try {
+                $response = Http::timeout(15)
+                    ->withBody($body, 'application/vnd.cip4-jmf+xml')
+                    ->post($url);
+                $text = (string) $response->body();
+                $ok = $response->successful() && (
+                    Str::contains($text, 'ReturnCode="0"') || Str::contains($text, "ReturnCode='0'")
+                );
+                $last = [
+                    'ok' => $ok,
+                    'status' => $response->status(),
+                    'message' => $ok
+                        ? "SubmitQueueEntry نجح عبر {$url}"
+                        : "SubmitQueueEntry لم يُرجع ReturnCode 0 عبر {$url}",
+                    'url' => $url,
+                    'body' => Str::limit($text, 2000),
+                ];
+                if ($ok) {
+                    return $last;
+                }
+            } catch (\Throwable $e) {
+                $last = [
+                    'ok' => false,
+                    'status' => null,
+                    'message' => "SubmitQueueEntry فشل على {$url}: ".$e->getMessage(),
+                    'url' => $url,
+                ];
+            }
+        }
+
+        Log::warning('HP DFE SubmitQueueEntry failed', $last);
+
+        return $last;
     }
 
     /**
@@ -458,7 +556,7 @@ XML;
         string $colors,
         string $submitMode,
         bool $autoSendToPress = true,
-        string $pressDeviceId = 'HPI7800',
+        string $pressDeviceId = '',
         string $pressQueue = 'Print'
     ): string {
         $activation = $submitMode === self::MODE_HELD ? 'Held' : 'Active';
@@ -472,33 +570,34 @@ XML;
         // When held at DFE only, do not auto-route to the press Print queue.
         $routeToPress = $autoSendToPress && $submitMode !== self::MODE_HELD && $pressDeviceId !== '';
         $safeDevice = $this->xmlEscape($pressDeviceId);
-        $queueName = $submitMode === self::MODE_HELD ? 'Held' : ($pressQueue !== '' ? $pressQueue : 'Print');
+        // From KnownDevices DeviceCap: QueueDestination IDValue ∈ {Held, OffPress, Print}
+        $queueName = $this->normalizePressQueue(
+            $submitMode === self::MODE_HELD ? 'Held' : ($pressQueue !== '' ? $pressQueue : 'Print')
+        );
         $safeQueue = $this->xmlEscape($queueName);
 
         $devicePool = '';
-        $nodeInfo = '';
         $deviceLink = '';
         $destinationComments = '';
         if ($routeToPress) {
-            // HP Production Pro: Destination device must match Network Location / DeviceID.
-            // After RIP the job routes to that press queue (Print) — no operator drag-drop.
+            // Production Pro DeviceCap (KnownDevices):
+            // Device/@DeviceID = destination Network Location (Host IP for Press Controller)
+            // Device/GeneralID[@IDUsage=QueueDestination]/@IDValue = Held|OffPress|Print
+            // Without QueueDestination=Print the job stays on Master Jobs and needs drag-drop.
             $devicePool = <<<XML
 
-    <Device Class="Implementation" DeviceID="{$safeDevice}" ID="DEV001" Status="Available" DescriptiveName="{$safeDevice}"/>
-    <NodeInfo Class="Parameter" ID="NI001" Status="Available" JobPriority="50">
-      <GeneralID IDUsage="DestinationDevice" IDValue="{$safeDevice}"/>
-      <GeneralID IDUsage="PressQueue" IDValue="{$safeQueue}"/>
-      <DeviceRef rRef="DEV001"/>
-    </NodeInfo>
+    <Device Class="Implementation" DeviceID="{$safeDevice}" ID="DEV001" Status="Available" DescriptiveName="{$safeDevice}">
+      <GeneralID DataType="NMTOKEN" IDUsage="QueueDestination" IDValue="{$safeQueue}"/>
+    </Device>
 XML;
             $deviceLink = <<<XML
 
-    <NodeInfoLink Usage="Input" rRef="NI001"/>
+    <DeviceLink Usage="Input" rRef="DEV001"/>
 XML;
             $destinationComments = <<<XML
 
   <Comment Name="DestinationDevice">{$safeDevice}</Comment>
-  <Comment Name="PressQueue">{$safeQueue}</Comment>
+  <Comment Name="QueueDestination">{$safeQueue}</Comment>
 XML;
         }
 
@@ -581,6 +680,26 @@ XML;
         $base = Str::limit($base, 60, '');
 
         return $base . '-' . substr($jobId, -8) . '.pdf';
+    }
+
+    /**
+     * Map UI / env labels onto AllowedValueList from KnownDevices:
+     * QueueDestination ∈ {Held, OffPress, Print}
+     */
+    private function normalizePressQueue(string $queue): string
+    {
+        $q = strtolower(trim($queue));
+        if ($q === '' || str_contains($q, 'print')) {
+            return 'Print';
+        }
+        if (str_contains($q, 'off')) {
+            return 'OffPress';
+        }
+        if (str_contains($q, 'held') || str_contains($q, 'hold') || str_contains($q, 'load')) {
+            return 'Held';
+        }
+
+        return 'Print';
     }
 
     private function xmlEscape(string $value): string
