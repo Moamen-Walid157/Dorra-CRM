@@ -155,8 +155,9 @@ final class HpDfePrintService
         }
 
         $probe = $this->probeJmf($cfg['dfe_host'], (int) $cfg['jmf_port']);
-        $jobsRoot = $cfg['jobs_root'];
-        $shareOk = $jobsRoot !== '' && is_dir($jobsRoot);
+        $resolved = $this->findAccessibleJobsRoot($cfg);
+        $jobsRoot = $resolved['path'];
+        $shareOk = $resolved['ok'];
         $jdfPath = $shareOk ? $this->joinPath($jobsRoot, $cfg['jdf_folder']) : '';
         $jdfOk = $jdfPath !== '' && is_dir($jdfPath);
 
@@ -164,8 +165,11 @@ final class HpDfePrintService
         if ($shareOk) {
             $parts[] = "مجلد Jobs متاح: {$jobsRoot}";
         } else {
-            $tried = $jobsRoot !== '' ? $jobsRoot : '\\\\' . $cfg['share_host'] . '\\' . $cfg['jobs_share_name'];
-            $parts[] = "مجلد Jobs غير متاح من سيرفر الـ CRM (المسار: {$tried}). اربط المشاركة بهذا الجهاز ثم ضع المسار المحلي في «مسار Jobs المحلي» أو HP_DFE_JOBS_ROOT — مثال: net use Z: \\\\{$cfg['share_host']}\\{$cfg['jobs_share_name']} ثم Z:\\";
+            $tried = implode(' | ', $resolved['tried']);
+            $parts[] = "مجلد Jobs غير مرئي لعملية PHP (جرّبنا: {$tried}). "
+                . 'محرك P:\\ يظهر في PowerShell فقط لنفس الجلسة — أوقف الـ backend ثم شغّله من نفس نافذة PowerShell التي نفّذت net use، '
+                . 'أو خزّن الاعتمادات ثم استخدم UNC: cmdkey /add:' . $cfg['share_host']
+                . ' /user:' . $cfg['share_host'] . '\\Unicorn ثم ضع مسار Jobs المحلي = \\\\' . $cfg['share_host'] . '\\' . $cfg['jobs_share_name'];
         }
         if ($shareOk) {
             $parts[] = $jdfOk
@@ -182,6 +186,7 @@ final class HpDfePrintService
             'jmf_ok' => $probe['ok'],
             'jobs_ok' => $shareOk,
             'jdf_ok' => $jdfOk,
+            'tried_paths' => $resolved['tried'],
         ];
     }
 
@@ -212,9 +217,24 @@ final class HpDfePrintService
         // Priority: machine.jobs_root → HP_DFE_JOBS_ROOT → UNC \\share_host\Jobs
         $jobsRootOverride = trim((string) ($machine->jobs_root ?: env('HP_DFE_JOBS_ROOT', '')));
         if ($jobsRootOverride !== '') {
-            $jobsRoot = rtrim(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $jobsRootOverride), DIRECTORY_SEPARATOR);
+            $jobsRoot = $this->normalizeJobsRoot($jobsRootOverride);
         } else {
             $jobsRoot = $shareHost !== '' ? '\\\\' . $shareHost . '\\' . $jobsShareName : '';
+        }
+
+        // Prefer a path PHP can actually see (mapped drive letters often fail for the web process).
+        $accessible = $this->findAccessibleJobsRoot([
+            'jobs_root' => $jobsRoot,
+            'share_host' => $shareHost,
+            'jobs_share_name' => $jobsShareName,
+            'jdf_folder' => $jdfFolder,
+            'dfe_host' => $dfeHost,
+            'asset_folder' => $assetFolder,
+            'jmf_port' => $jmfPort,
+            'enabled' => (bool) $machine->print_connection_enabled,
+        ]);
+        if ($accessible['ok']) {
+            $jobsRoot = $accessible['path'];
         }
 
         return [
@@ -227,6 +247,100 @@ final class HpDfePrintService
             'jmf_port' => $jmfPort,
             'jobs_root' => $jobsRoot,
         ];
+    }
+
+    /**
+     * @param  array{
+     *   jobs_root: string,
+     *   share_host: string,
+     *   jobs_share_name: string,
+     *   jdf_folder?: string,
+     *   dfe_host?: string,
+     *   asset_folder?: string,
+     *   jmf_port?: int,
+     *   enabled?: bool
+     * }  $cfg
+     * @return array{ok: bool, path: string, tried: list<string>}
+     */
+    private function findAccessibleJobsRoot(array $cfg): array
+    {
+        $candidates = [];
+        $configured = trim((string) ($cfg['jobs_root'] ?? ''));
+        if ($configured !== '') {
+            foreach ($this->jobsRootVariants($configured) as $variant) {
+                $candidates[] = $variant;
+            }
+        }
+
+        $shareHost = trim((string) ($cfg['share_host'] ?? ''));
+        $shareName = trim((string) ($cfg['jobs_share_name'] ?? 'Jobs')) ?: 'Jobs';
+        if ($shareHost !== '') {
+            $unc = '\\\\' . $shareHost . '\\' . $shareName;
+            foreach ($this->jobsRootVariants($unc) as $variant) {
+                $candidates[] = $variant;
+            }
+        }
+
+        $tried = [];
+        $seen = [];
+        foreach ($candidates as $path) {
+            if ($path === '' || isset($seen[$path])) {
+                continue;
+            }
+            $seen[$path] = true;
+            $tried[] = $path;
+            if (@is_dir($path)) {
+                return ['ok' => true, 'path' => $path, 'tried' => $tried];
+            }
+        }
+
+        return [
+            'ok' => false,
+            'path' => $configured !== '' ? $configured : ($shareHost !== '' ? '\\\\' . $shareHost . '\\' . $shareName : ''),
+            'tried' => $tried,
+        ];
+    }
+
+    /** @return list<string> */
+    private function jobsRootVariants(string $path): array
+    {
+        $normalized = $this->normalizeJobsRoot($path);
+        $variants = [$normalized];
+
+        // Drive letter: try P: and P:\
+        if (preg_match('/^[A-Za-z]:$/', $normalized) === 1) {
+            $variants[] = $normalized . DIRECTORY_SEPARATOR;
+        } elseif (preg_match('/^[A-Za-z]:\\\\?$/', $path) === 1 || preg_match('/^[A-Za-z]:\\\\/', $normalized) === 1) {
+            $variants[] = rtrim($normalized, '\\/') . DIRECTORY_SEPARATOR;
+            $variants[] = rtrim($normalized, '\\/');
+        }
+
+        // Forward-slash form sometimes works for PHP on Windows.
+        $variants[] = str_replace('\\', '/', $normalized);
+
+        return array_values(array_unique($variants));
+    }
+
+    private function normalizeJobsRoot(string $path): string
+    {
+        $path = trim($path);
+        if ($path === '') {
+            return '';
+        }
+
+        // Keep UNC prefix \\server\share intact.
+        if (str_starts_with($path, '\\\\') || str_starts_with($path, '//')) {
+            $path = '\\\\' . ltrim(str_replace('/', '\\', $path), '\\');
+            return rtrim($path, '\\');
+        }
+
+        $path = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $path);
+        // Avoid turning "P:\" into empty via careless trim — keep "P:" at minimum.
+        if (preg_match('/^[A-Za-z]:\\\\?$/', $path) === 1) {
+            return strtoupper($path[0]) . ':';
+        }
+
+        return rtrim($path, DIRECTORY_SEPARATOR);
     }
 
     /**
