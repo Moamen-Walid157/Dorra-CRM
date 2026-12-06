@@ -4507,6 +4507,11 @@ export interface Machine {
   jmf_port?: number | null
   /** Local/mapped Jobs path when UNC is blocked for PHP (e.g. Z:\\ or Z:\\Jobs) */
   jobs_root?: string | null
+  /** After RIP, auto-route job to this press DeviceID / Network Location (e.g. HPI7800) */
+  auto_send_to_press?: boolean
+  press_device_id?: string | null
+  /** Press queue name: Print | Held */
+  press_queue?: string | null
   sub_inventory_slots_count?: number
   reserved_slots_count?: number
   active_items_count?: number
@@ -4758,7 +4763,7 @@ export const machineApi = {
     apiClient.get<MachineWithSlots>(`/machines/${code}/slots`),
   getMachineQueue: (code: string): Promise<ApiResponse<MachineQueueItem[]>> =>
     apiClient.get<MachineQueueItem[]>(`/machines/${code}/machine-queue`),
-  create:      (data: { name: string; code?: string; color?: string; description?: string; slot_count?: number; step_type?: string | null; price?: number; print_connection_enabled?: boolean; dfe_host?: string | null; share_host?: string | null; jobs_share_name?: string | null; asset_folder?: string | null; jdf_folder?: string | null; jmf_port?: number | null; jobs_root?: string | null }): Promise<ApiResponse<Machine>> =>
+  create:      (data: { name: string; code?: string; color?: string; description?: string; slot_count?: number; step_type?: string | null; price?: number; print_connection_enabled?: boolean; dfe_host?: string | null; share_host?: string | null; jobs_share_name?: string | null; asset_folder?: string | null; jdf_folder?: string | null; jmf_port?: number | null; jobs_root?: string | null; auto_send_to_press?: boolean; press_device_id?: string | null; press_queue?: string | null }): Promise<ApiResponse<Machine>> =>
     apiClient.post<Machine>('/machines', data),
   update:      (id: number, data: Partial<Machine>):   Promise<ApiResponse<Machine>>             => apiClient.put<Machine>(`/machines/${id}`, data),
   delete:      (id: number):                            Promise<ApiResponse<void>>                => apiClient.delete<void>(`/machines/${id}`),

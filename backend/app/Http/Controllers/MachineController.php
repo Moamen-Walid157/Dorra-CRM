@@ -81,6 +81,9 @@ class MachineController extends Controller
             'jdf_folder' => 'nullable|string|max:80',
             'jmf_port' => 'nullable|integer|min:1|max:65535',
             'jobs_root' => 'nullable|string|max:260',
+            'auto_send_to_press' => 'nullable|boolean',
+            'press_device_id' => 'nullable|string|max:120',
+            'press_queue' => 'nullable|string|max:80',
         ]);
 
         $code = $validated['code'] ?? Machine::makeCode($validated['name']);
@@ -106,6 +109,9 @@ class MachineController extends Controller
             'jdf_folder' => $validated['jdf_folder'] ?? null,
             'jmf_port' => $validated['jmf_port'] ?? null,
             'jobs_root' => $validated['jobs_root'] ?? null,
+            'auto_send_to_press' => (bool) ($validated['auto_send_to_press'] ?? true),
+            'press_device_id' => $validated['press_device_id'] ?? null,
+            'press_queue' => $validated['press_queue'] ?? null,
         ]);
 
         $slotCount = $validated['slot_count'] ?? 20;
@@ -143,6 +149,9 @@ class MachineController extends Controller
             'jdf_folder' => 'nullable|string|max:80',
             'jmf_port' => 'nullable|integer|min:1|max:65535',
             'jobs_root' => 'nullable|string|max:260',
+            'auto_send_to_press' => 'nullable|boolean',
+            'press_device_id' => 'nullable|string|max:120',
+            'press_queue' => 'nullable|string|max:80',
         ]);
         $machine->update($validated);
         return response()->json(['success' => true, 'data' => $machine]);

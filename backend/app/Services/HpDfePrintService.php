@@ -100,7 +100,10 @@ final class HpDfePrintService
             $copies,
             $faces,
             $colors,
-            $submitMode
+            $submitMode,
+            (bool) $cfg['auto_send_to_press'],
+            (string) $cfg['press_device_id'],
+            (string) $cfg['press_queue']
         );
 
         $stagedJdf = $this->joinPath($assetDir, $jobId . '.jdf');
@@ -122,6 +125,9 @@ final class HpDfePrintService
             'faces' => $faces,
             'colors' => $colors,
             'submit_mode' => $submitMode,
+            'auto_send_to_press' => $cfg['auto_send_to_press'],
+            'press_device_id' => $cfg['press_device_id'],
+            'press_queue' => $cfg['press_queue'],
             'asset' => $assetPath,
             'jdf' => $remoteJdf,
         ]);
@@ -134,6 +140,9 @@ final class HpDfePrintService
             'faces' => $faces,
             'colors' => $colors,
             'submit_mode' => $submitMode,
+            'auto_send_to_press' => (bool) $cfg['auto_send_to_press'],
+            'press_device_id' => (string) $cfg['press_device_id'],
+            'press_queue' => (string) $cfg['press_queue'],
             'asset_unc' => $assetPath,
             'jdf_unc' => $remoteJdf,
             'jmf' => $jmf,
@@ -199,7 +208,10 @@ final class HpDfePrintService
      *   asset_folder: string,
      *   jdf_folder: string,
      *   jmf_port: int,
-     *   jobs_root: string
+     *   jobs_root: string,
+     *   auto_send_to_press: bool,
+     *   press_device_id: string,
+     *   press_queue: string
      * }
      */
     public function resolveConnection(Machine $machine): array
@@ -213,6 +225,13 @@ final class HpDfePrintService
         if ($jmfPort < 1 || $jmfPort > 65535) {
             $jmfPort = 8080;
         }
+
+        $autoSend = $machine->auto_send_to_press;
+        if ($autoSend === null) {
+            $autoSend = filter_var(env('HP_DFE_AUTO_SEND_TO_PRESS', true), FILTER_VALIDATE_BOOLEAN);
+        }
+        $pressDeviceId = trim((string) ($machine->press_device_id ?: env('HP_DFE_PRESS_DEVICE_ID', 'HPI7800')));
+        $pressQueue = trim((string) ($machine->press_queue ?: env('HP_DFE_PRESS_QUEUE', 'Print'))) ?: 'Print';
 
         // Priority: machine.jobs_root → HP_DFE_JOBS_ROOT → UNC \\share_host\Jobs
         $jobsRootOverride = trim((string) ($machine->jobs_root ?: env('HP_DFE_JOBS_ROOT', '')));
@@ -246,6 +265,9 @@ final class HpDfePrintService
             'jdf_folder' => $jdfFolder,
             'jmf_port' => $jmfPort,
             'jobs_root' => $jobsRoot,
+            'auto_send_to_press' => (bool) $autoSend,
+            'press_device_id' => $pressDeviceId,
+            'press_queue' => $pressQueue,
         ];
     }
 
@@ -434,7 +456,10 @@ XML;
         int $copies,
         string $faces,
         string $colors,
-        string $submitMode
+        string $submitMode,
+        bool $autoSendToPress = true,
+        string $pressDeviceId = 'HPI7800',
+        string $pressQueue = 'Print'
     ): string {
         $activation = $submitMode === self::MODE_HELD ? 'Held' : 'Active';
         $sides = $faces === '2' ? 'TwoSidedFlipY' : 'OneSidedFront';
@@ -444,10 +469,43 @@ XML;
         $safeUrl = $this->xmlEscape($fileUrl);
         $safeJobId = $this->xmlEscape($jobId);
 
+        // When held at DFE only, do not auto-route to the press Print queue.
+        $routeToPress = $autoSendToPress && $submitMode !== self::MODE_HELD && $pressDeviceId !== '';
+        $safeDevice = $this->xmlEscape($pressDeviceId);
+        $queueName = $submitMode === self::MODE_HELD ? 'Held' : ($pressQueue !== '' ? $pressQueue : 'Print');
+        $safeQueue = $this->xmlEscape($queueName);
+
+        $devicePool = '';
+        $nodeInfo = '';
+        $deviceLink = '';
+        $destinationComments = '';
+        if ($routeToPress) {
+            // HP Production Pro: Destination device must match Network Location / DeviceID.
+            // After RIP the job routes to that press queue (Print) — no operator drag-drop.
+            $devicePool = <<<XML
+
+    <Device Class="Implementation" DeviceID="{$safeDevice}" ID="DEV001" Status="Available" DescriptiveName="{$safeDevice}"/>
+    <NodeInfo Class="Parameter" ID="NI001" Status="Available" JobPriority="50">
+      <GeneralID IDUsage="DestinationDevice" IDValue="{$safeDevice}"/>
+      <GeneralID IDUsage="PressQueue" IDValue="{$safeQueue}"/>
+      <DeviceRef rRef="DEV001"/>
+    </NodeInfo>
+XML;
+            $deviceLink = <<<XML
+
+    <NodeInfoLink Usage="Input" rRef="NI001"/>
+XML;
+            $destinationComments = <<<XML
+
+  <Comment Name="DestinationDevice">{$safeDevice}</Comment>
+  <Comment Name="PressQueue">{$safeQueue}</Comment>
+XML;
+        }
+
         return <<<XML
 <?xml version="1.0" encoding="UTF-8"?>
 <JDF xmlns="http://www.CIP4.org/JDFSchema_1_1" Activation="{$activation}" DescriptiveName="{$safeName}" ID="{$safeJobId}" JobID="{$safeJobId}" JobPartID="{$safeJobId}" Status="Ready" Type="Combined" Types="DigitalPrinting" Version="1.3">
-  <Comment Name="DorraCRM">colors={$this->xmlEscape($colors)}; faces={$faces}; copies={$copies}; mode={$submitMode}</Comment>
+  <Comment Name="DorraCRM">colors={$this->xmlEscape($colors)}; faces={$faces}; copies={$copies}; mode={$submitMode}; auto_press={$routeToPress}</Comment>{$destinationComments}
   <ResourcePool>
     <RunList Class="Parameter" ID="RL001" Status="Available">
       <LayoutElement>
@@ -456,12 +514,12 @@ XML;
     </RunList>
     <Component Class="Quantity" ComponentType="FinalProduct" ID="CO001" Status="Unavailable"/>
     <DigitalPrintingParams Class="Parameter" ID="DPP001" Status="Available" Sides="{$sides}"/>
-    <ColorantControl Class="Parameter" ID="CC001" Status="Available" ProcessColorModel="{$processColorModel}"/>
+    <ColorantControl Class="Parameter" ID="CC001" Status="Available" ProcessColorModel="{$processColorModel}"/>{$devicePool}
   </ResourcePool>
   <ResourceLinkPool>
     <RunListLink Usage="Input" rRef="RL001"/>
     <DigitalPrintingParamsLink Usage="Input" rRef="DPP001"/>
-    <ColorantControlLink Usage="Input" rRef="CC001"/>
+    <ColorantControlLink Usage="Input" rRef="CC001"/>{$deviceLink}
     <ComponentLink Amount="{$copies}" Usage="Output" rRef="CO001"/>
   </ResourceLinkPool>
 </JDF>

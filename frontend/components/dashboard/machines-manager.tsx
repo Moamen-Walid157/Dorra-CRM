@@ -47,6 +47,9 @@ interface FormData {
   jdf_folder: string
   jmf_port: string
   jobs_root: string
+  auto_send_to_press: boolean
+  press_device_id: string
+  press_queue: string
 }
 
 const EMPTY_FORM: FormData = {
@@ -64,6 +67,9 @@ const EMPTY_FORM: FormData = {
   jdf_folder: "JDF",
   jmf_port: "8080",
   jobs_root: "",
+  auto_send_to_press: true,
+  press_device_id: "HPI7800",
+  press_queue: "Print",
 }
 
 export function MachinesManager() {
@@ -115,6 +121,9 @@ export function MachinesManager() {
       jdf_folder: machine.jdf_folder ?? "JDF",
       jmf_port: machine.jmf_port != null ? String(machine.jmf_port) : "8080",
       jobs_root: machine.jobs_root ?? "",
+      auto_send_to_press: machine.auto_send_to_press !== false,
+      press_device_id: machine.press_device_id ?? "HPI7800",
+      press_queue: machine.press_queue ?? "Print",
     })
     setIsDialogOpen(true)
   }
@@ -140,6 +149,9 @@ export function MachinesManager() {
       jdf_folder: formData.jdf_folder.trim() || null,
       jmf_port: Number.isFinite(jmfPortNum) && jmfPortNum > 0 ? jmfPortNum : null,
       jobs_root: formData.jobs_root.trim() || null,
+      auto_send_to_press: formData.auto_send_to_press,
+      press_device_id: formData.press_device_id.trim() || null,
+      press_queue: formData.press_queue.trim() || null,
     }
     if (formData.print_connection_enabled && !formData.dfe_host.trim() && !formData.share_host.trim()) {
       if ((window as any).showToast) {
@@ -490,6 +502,51 @@ export function MachinesManager() {
                         JMF نجح لكن PHP لا يرى \\host\Jobs غالباً. على سيرفر الـ CRM نفّذ: net use Z:
                         \\192.168.0.253\Jobs ثم ضع هنا Z:\
                       </p>
+                    </div>
+                    <div className="sm:col-span-2 space-y-2 rounded-lg border border-border bg-background p-3">
+                      <label className="flex items-center gap-2 text-sm cursor-pointer">
+                        <Checkbox
+                          checked={formData.auto_send_to_press}
+                          onCheckedChange={(v) =>
+                            setFormData({ ...formData, auto_send_to_press: !!v })
+                          }
+                        />
+                        إرسال تلقائي للمطبعة بعد RIP (بدون سحب وإفلات)
+                      </label>
+                      <p className="text-[10px] text-muted-foreground leading-relaxed">
+                        يضع في تذكرة JDF جهاز الوجهة وطابور Print حتى يوجّه Production Pro المهمة
+                        للمطبعة مباشرة بعد المعالجة.
+                      </p>
+                      {formData.auto_send_to_press && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1.5">
+                            <Label className="text-xs text-muted-foreground">
+                              Press DeviceID / Network Location
+                            </Label>
+                            <Input
+                              value={formData.press_device_id}
+                              onChange={(e) =>
+                                setFormData({ ...formData, press_device_id: e.target.value })
+                              }
+                              placeholder="HPI7800"
+                              className="bg-background border-border"
+                              dir="ltr"
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label className="text-xs text-muted-foreground">Press queue</Label>
+                            <Input
+                              value={formData.press_queue}
+                              onChange={(e) =>
+                                setFormData({ ...formData, press_queue: e.target.value })
+                              }
+                              placeholder="Print"
+                              className="bg-background border-border"
+                              dir="ltr"
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                     {editingMachine && (
                       <div className="sm:col-span-2">

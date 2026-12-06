@@ -47,11 +47,16 @@ class MachinePrintJobController extends Controller
                 $pdf->getClientOriginalName()
             );
 
+            $autoPress = ! empty($result['auto_send_to_press']);
+            $message = $result['submit_mode'] === HpDfePrintService::MODE_HELD
+                ? 'تم إرسال الملف محجوزاً في طابور Production Pro.'
+                : ($autoPress
+                    ? 'تم إرسال الملف وتوجيهه تلقائياً للمطبعة بعد RIP (بدون سحب وإفلات).'
+                    : 'تم إرسال الملف إلى طابور Production Pro.');
+
             return response()->json([
                 'success' => true,
-                'message' => $result['submit_mode'] === HpDfePrintService::MODE_HELD
-                    ? 'تم إرسال الملف محجوزاً في طابور Production Pro.'
-                    : 'تم إرسال الملف إلى طابور Production Pro.',
+                'message' => $message,
                 'data' => $result,
             ], 201);
         } catch (RuntimeException $e) {

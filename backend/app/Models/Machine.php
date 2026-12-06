@@ -24,6 +24,9 @@ class Machine extends Model
         'jdf_folder',
         'jmf_port',
         'jobs_root',
+        'auto_send_to_press',
+        'press_device_id',
+        'press_queue',
     ];
 
     protected $casts = [
@@ -31,6 +34,7 @@ class Machine extends Model
         'price' => 'decimal:2',
         'print_connection_enabled' => 'boolean',
         'jmf_port' => 'integer',
+        'auto_send_to_press' => 'boolean',
     ];
 
     public function printerGroup(): BelongsTo
