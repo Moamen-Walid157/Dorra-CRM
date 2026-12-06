@@ -34,7 +34,10 @@ import {
 } from "lucide-react"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { type PreProductionSection, type PreProductionPartRow, type InventoryDeductionSpec } from "@/components/dashboard/new-invoice-print-form-cards"
-import { WorkOrderView2 } from "@/components/dashboard/work-order-view2"
+import {
+  WorkOrderView2,
+  type PendingDfePrintJob,
+} from "@/components/dashboard/work-order-view2"
 import type { WorkOrderServiceLineInput } from "@/components/dashboard/work-order-live-summary"
 import { SearchableMultiSelect } from "@/components/ui/searchable-multi-select"
 import { SearchableSelect } from "@/components/ui/searchable-select"
@@ -53,6 +56,7 @@ import {
   coverSizePricingApi,
   printerGroupApi,
   serviceGroupsApi,
+  machineApi,
   type Product,
   type ProductItem,
   type SlovanPricingItem,
@@ -437,6 +441,10 @@ export default function NewWorkOrderPage() {
   const [preferClientPriceList, setPreferClientPriceList] = useState(true)
   /** PDF files for the work order — multiple allowed, max 2GB total; only first is sent to API */
   const [pdfFiles, setPdfFiles] = useState<File[]>([])
+  /** HP DFE jobs queued when files are committed — auto-submitted after successful WO save */
+  const [pendingDfeJobs, setPendingDfeJobs] = useState<PendingDfePrintJob[]>([])
+  const pendingDfeJobsRef = useRef<PendingDfePrintJob[]>([])
+  pendingDfeJobsRef.current = pendingDfeJobs
   /** كل ضغطة «اضافة» في نموذج الطباعة تضيف بنداً؛ النموذج يُفرغ تلقائياً لإدخال جديد */
   const [orderItems, setOrderItems] = useState<OrderItemRow[]>([])
   /** خصومات مخزون — تُسجّل مع كل إضافة عند طباعة ورق */
@@ -939,6 +947,40 @@ export default function NewWorkOrderPage() {
     }
   }, [pdfPageCount, pdfFiles.length])
 
+  const submitPendingDfeJobs = useCallback(async (): Promise<void> => {
+    const jobs = pendingDfeJobsRef.current
+    if (jobs.length === 0) return
+
+    let okCount = 0
+    const failures: string[] = []
+    for (const job of jobs) {
+      const formData = new FormData()
+      formData.append("pdf", job.file, job.file.name)
+      formData.append("job_name", job.file.name.replace(/\.pdf$/i, ""))
+      formData.append("copies", String(Math.max(1, job.copies)))
+      formData.append("faces", job.faces)
+      formData.append("colors", job.colors || "1")
+      formData.append("submit_mode", job.submitMode || "queue")
+      try {
+        const printRes = await machineApi.submitPrintJob(job.machineId, formData)
+        if (printRes.success) okCount += 1
+        else failures.push(`${job.file.name}: ${printRes.message || "فشل الإرسال"}`)
+      } catch {
+        failures.push(`${job.file.name}: تعذر الاتصال بخادم الطباعة`)
+      }
+    }
+
+    setPendingDfeJobs([])
+    if (failures.length === 0) {
+      showAppToast(`تم إرسال ${okCount} ملف تلقائياً إلى طابور الطابعة`, "success")
+    } else {
+      showAppToast(
+        `حفظ أمر الشغل تم — إرسال الطابعة: نجح ${okCount}، فشل: ${failures.join(" | ")}`,
+        "warning"
+      )
+    }
+  }, [])
+
   const handleSave = async (asDraft = false) => {
     if (!client?.id) return
     const hasAnyItem =
@@ -1150,6 +1192,13 @@ export default function NewWorkOrderPage() {
       const inv = res.data.invoice_number
       const createdStatus = res.data.status
 
+      // Auto-send PDFs to HP Production Pro queue after a successful save (not drafts).
+      if (!asDraft && createdStatus !== "draft") {
+        await submitPendingDfeJobs()
+      } else {
+        setPendingDfeJobs([])
+      }
+
       if (!asDraft && createdStatus !== 'pending' && createdStatus !== 'draft') {
         try {
           const execRes = await workOrderApi.startExecution(createdId)
@@ -1253,6 +1302,8 @@ export default function NewWorkOrderPage() {
       const createdId = res.data.id
       const inv = res.data.invoice_number
       showAppToast("تم حفظ أمر الشغل وترحيله للمحاسب — في انتظار المراجعة والتنفيذ", "success")
+      // Still queue print jobs so production can start once approved / operator loads held jobs.
+      await submitPendingDfeJobs()
       sessionStorage.removeItem(STORAGE_KEY)
       setOrderItems([])
       setInventoryDeductions([])
@@ -1650,7 +1701,32 @@ export default function NewWorkOrderPage() {
                     }
                   }}
                   priceListOverrides={Object.keys(priceListOverrides).length > 0 ? priceListOverrides : null}
-                  onPdfFilesChange={setPdfFiles}
+                  onPdfFilesChange={(files) => {
+                    // Keep previously committed files for WO PDF upload; live zone may clear after «اضافة».
+                    if (files.length > 0) {
+                      setPdfFiles((prev) => {
+                        const names = new Set(prev.map((f) => `${f.name}:${f.size}:${f.lastModified}`))
+                        const merged = [...prev]
+                        for (const f of files) {
+                          const key = `${f.name}:${f.size}:${f.lastModified}`
+                          if (!names.has(key)) merged.push(f)
+                        }
+                        return merged
+                      })
+                    }
+                  }}
+                  onPendingPrintJobs={(jobs) => {
+                    setPendingDfeJobs((prev) => [...prev, ...jobs])
+                    setPdfFiles((prev) => {
+                      const names = new Set(prev.map((f) => `${f.name}:${f.size}:${f.lastModified}`))
+                      const merged = [...prev]
+                      for (const job of jobs) {
+                        const key = `${job.file.name}:${job.file.size}:${job.file.lastModified}`
+                        if (!names.has(key)) merged.push(job.file)
+                      }
+                      return merged
+                    })
+                  }}
                   onPageCountChange={setPdfPageCount}
                   hidePrices={hidePrices}
                 />

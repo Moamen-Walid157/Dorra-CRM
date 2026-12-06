@@ -60,7 +60,7 @@ const MAX_PDF_FILE_BYTES = 2 * 1024 * 1024 * 1024
 const MAX_PDF_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 const SLOVAN_SEP = "::"
 
-type PdfFaces = "1" | "2"
+export type PdfFaces = "1" | "2"
 
 type View2FieldKey =
   | "quantity"
@@ -202,6 +202,16 @@ function sheetsForEntry(entry: View2FileEntry): number {
   return entry.faces === "2" ? Math.round(gross / 2) : gross
 }
 
+/** Queued HP DFE job — submitted automatically after the work order saves successfully. */
+export type PendingDfePrintJob = {
+  file: File
+  copies: number
+  faces: PdfFaces
+  colors: string
+  machineId: number
+  submitMode: MachinePrintSubmitMode
+}
+
 export type WorkOrderView2Props = {
   clientId: number
   externalCatalog?: NewInvoicePrintFormExternalCatalog
@@ -213,6 +223,8 @@ export type WorkOrderView2Props = {
   onPdfFilesChange?: (files: File[]) => void
   /** إجمالي كمية الورق من الملفات (صفحات × كمية، مع نصف الصفحات لوجهين) */
   onPageCountChange?: (pageCount: number | null) => void
+  /** Fired when files are committed via «اضافة البنود» — parent auto-sends after WO save */
+  onPendingPrintJobs?: (jobs: PendingDfePrintJob[]) => void
 }
 
 export function WorkOrderView2({
@@ -225,6 +237,7 @@ export function WorkOrderView2({
   hidePrices = false,
   onPdfFilesChange,
   onPageCountChange,
+  onPendingPrintJobs,
 }: WorkOrderView2Props) {
   const {
     materialPricing,
@@ -1093,6 +1106,20 @@ export function WorkOrderView2({
     onPreProductionChange?.(built.sections, {
       machineBySectionIndex: built.machineBySectionIndex,
     })
+
+    const machineIdNum = Number(printMachineId)
+    if (Number.isFinite(machineIdNum) && machineIdNum > 0) {
+      const jobs: PendingDfePrintJob[] = entries.map((entry) => ({
+        file: entry.file,
+        copies: Math.max(1, entry.quantity),
+        faces: entry.faces,
+        colors: entry.colors || "1",
+        machineId: machineIdNum,
+        submitMode: printSubmitMode || "queue",
+      }))
+      onPendingPrintJobs?.(jobs)
+    }
+
     setEntries([])
   }
 
@@ -1285,43 +1312,23 @@ export function WorkOrderView2({
                 </div>
               </div>
 
-              {/* HP Production Pro — send PDFs with quantity / faces / colors */}
+              {/* HP Production Pro — auto queue on work-order save */}
               <div className="rounded-xl border border-border bg-slate-50/80 p-3 space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-sm font-semibold text-foreground flex items-center gap-1.5">
-                      <Printer className="h-4 w-4 shrink-0" />
-                      إرسال للطابعة (HP Production Pro)
-                    </p>
-                    <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      يُرسل كل PDF بالمواصفات المختارة (كمية · أوجه · ألوان) إلى طابور الماكينة تلقائياً بدون أوامر يدوية.
-                      {!canSendToDfe && (
-                        <>
-                          {" "}
-                          فعّل اتصال DFE على الماكينة من شاشة الماكينات أولاً.
-                        </>
-                      )}
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="gap-1.5 bg-zinc-800 hover:bg-zinc-900 text-white"
-                    disabled={
-                      isSendingToPrinter ||
-                      entries.length === 0 ||
-                      !canSendToDfe ||
-                      entries.some((e) => e.pages == null)
-                    }
-                    onClick={() => void sendFilesToPrinter()}
-                  >
-                    {isSendingToPrinter ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Printer className="h-4 w-4" />
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm font-semibold text-foreground flex items-center gap-1.5">
+                    <Printer className="h-4 w-4 shrink-0" />
+                    إرسال تلقائي للطابعة عند حفظ أمر الشغل
+                  </p>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    بعد «اضافة البنود» ثم حفظ أمر الشغل بنجاح، تُرسل الملفات تلقائياً إلى طابور HP
+                    Production Pro بالمواصفات (كمية · أوجه · ألوان). الافتراضي: طابور تلقائي.
+                    {!canSendToDfe && (
+                      <>
+                        {" "}
+                        فعّل اتصال DFE على الماكينة من شاشة الماكينات أولاً.
+                      </>
                     )}
-                    {isSendingToPrinter ? "جاري الإرسال..." : "إرسال الملفات للطابعة"}
-                  </Button>
+                  </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                   <label className="flex items-center gap-1.5 text-xs cursor-pointer">
@@ -1331,7 +1338,7 @@ export function WorkOrderView2({
                         if (checked) setPrintSubmitMode("queue")
                       }}
                     />
-                    طابور تلقائي (Active)
+                    طابور تلقائي (Active) — افتراضي
                   </label>
                   <label className="flex items-center gap-1.5 text-xs cursor-pointer">
                     <Checkbox
@@ -1343,6 +1350,31 @@ export function WorkOrderView2({
                     محجوز للمشغّل (Held)
                   </label>
                 </div>
+                {entries.length > 0 && canSendToDfe && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="gap-1.5"
+                      disabled={
+                        isSendingToPrinter ||
+                        entries.some((e) => e.pages == null)
+                      }
+                      onClick={() => void sendFilesToPrinter()}
+                    >
+                      {isSendingToPrinter ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Printer className="h-4 w-4" />
+                      )}
+                      {isSendingToPrinter ? "جاري الإرسال..." : "إرسال الآن (اختبار)"}
+                    </Button>
+                    <span className="text-[10px] text-muted-foreground">
+                      اختياري — للحفظ العادي يكفي حفظ أمر الشغل
+                    </span>
+                  </div>
+                )}
                 {printSendMessage && (
                   <p
                     className={cn(
