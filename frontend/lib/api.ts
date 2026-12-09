@@ -770,6 +770,8 @@ export interface WorkOrder {
   client_inventory_id?: number | null
   client_inventory_deducted?: number | null
   page_count?: number | null
+  /** HP Indigo / Production Pro jobs linked to this WO (impressions = clicks) */
+  print_jobs?: WorkOrderPrintJob[]
   created_at: string
   updated_at: string
   work_order_items?: WorkOrderItem[]
@@ -4531,7 +4533,28 @@ export interface MachinePrintJobResult {
   submit_mode: MachinePrintSubmitMode
   asset_unc: string
   jdf_unc: string
+  print_job_id?: number
+  estimated_impressions?: number | null
+  impressions?: number | null
   jmf?: { ok: boolean; status: number | null; message: string }
+}
+
+export interface WorkOrderPrintJob {
+  id: number
+  machine_id: number
+  machine?: { id: number; name: string } | null
+  dfe_job_id: string
+  job_name?: string | null
+  original_filename?: string | null
+  copies: number
+  faces?: string | null
+  colors?: string | null
+  status: string
+  estimated_impressions?: number | null
+  impressions?: number | null
+  sheets?: number | null
+  completed_at?: string | null
+  created_at?: string | null
 }
 
 export interface MachineInventorySlot {

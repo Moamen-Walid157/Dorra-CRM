@@ -145,6 +145,13 @@ Route::post('/reset-password', [AuthController::class, 'resetPassword']);
 // Telegram Bot webhook — no auth (Telegram servers call this)
 Route::post('/telegram/webhook', [\App\Http\Controllers\TelegramController::class, 'webhook']);
 
+// HP Production Pro ReturnJMF (DFE posts completed job AuditPool / clicks) — token in path
+Route::post('/hp-dfe/return-jmf/{token}', \App\Http\Controllers\HpDfeReturnJmfController::class)
+    ->where('token', '[A-Za-z0-9]+');
+Route::put('/hp-dfe/return-jmf/{token}', \App\Http\Controllers\HpDfeReturnJmfController::class)
+    ->where('token', '[A-Za-z0-9]+');
+
+
 Route::get('/public/products/lookup', [ProductController::class, 'publicLookupByScan']);
 Route::get('/public/products/by-token/{token}', [ProductController::class, 'publicShowByToken'])
     ->where('token', '[0-9]{6}');
@@ -1030,6 +1037,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::delete('/machines/{machine}', [MachineController::class, 'destroy']);
     Route::post('/machines/{machine}/print-jobs', [MachinePrintJobController::class, 'store']);
     Route::post('/machines/{machine}/print-connection/test', [MachinePrintJobController::class, 'test']);
+    Route::get('/work-orders/{workOrder}/print-jobs', [MachinePrintJobController::class, 'forWorkOrder']);
 
     // --- Work Order Items (عناصر أمر الشغل) ---
     Route::get('/work-orders/{workOrderId}/items', [WorkOrderItemController::class, 'index']);

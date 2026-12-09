@@ -738,7 +738,11 @@ class WorkOrderController extends Controller
      */
     public function show(int $id)
     {
-        $workOrder = WorkOrder::with(['client', 'creator:id,name,email', 'productionSteps'])->find($id);
+        $with = ['client', 'creator:id,name,email', 'productionSteps'];
+        if (Schema::hasTable('machine_print_jobs')) {
+            $with[] = 'printJobs.machine:id,name';
+        }
+        $workOrder = WorkOrder::with($with)->find($id);
 
         if (!$workOrder) {
             return response()->json([
@@ -1506,6 +1510,28 @@ class WorkOrderController extends Controller
             'page_count' => $workOrder->page_count,
             'stock_lines' => Schema::hasTable('work_order_stock_lines')
                 ? $workOrder->stockLines()->get(['id', 'stock_type', 'stock_id', 'quantity', 'returned_at'])
+                : [],
+            'print_jobs' => Schema::hasTable('machine_print_jobs')
+                ? ($workOrder->relationLoaded('printJobs')
+                    ? $workOrder->printJobs
+                    : $workOrder->printJobs()->with('machine:id,name')->get()
+                )->map(fn ($j) => [
+                    'id' => $j->id,
+                    'machine_id' => $j->machine_id,
+                    'machine' => $j->machine ? ['id' => $j->machine->id, 'name' => $j->machine->name] : null,
+                    'dfe_job_id' => $j->dfe_job_id,
+                    'job_name' => $j->job_name,
+                    'original_filename' => $j->original_filename,
+                    'copies' => $j->copies,
+                    'faces' => $j->faces,
+                    'colors' => $j->colors,
+                    'status' => $j->status,
+                    'estimated_impressions' => $j->estimated_impressions,
+                    'impressions' => $j->impressions,
+                    'sheets' => $j->sheets,
+                    'completed_at' => $j->completed_at?->toISOString(),
+                    'created_at' => $j->created_at?->toISOString(),
+                ])->values()->all()
                 : [],
             'status' => $workOrder->status,
             'price_profile' => $workOrder->price_profile,

@@ -114,6 +114,11 @@ class WorkOrder extends Model
         return $this->hasMany(WorkOrderItem::class)->orderBy('sort_order');
     }
 
+    public function printJobs(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(MachinePrintJob::class)->orderByDesc('id');
+    }
+
     public function mainInventorySlot(): \Illuminate\Database\Eloquent\Relations\HasOne
     {
         return $this->hasOne(MainInventorySlot::class);

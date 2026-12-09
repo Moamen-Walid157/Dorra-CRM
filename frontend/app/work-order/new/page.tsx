@@ -966,7 +966,7 @@ export default function NewWorkOrderPage() {
     })
   }, [])
 
-  const submitPendingDfeJobs = useCallback(async (): Promise<void> => {
+  const submitPendingDfeJobs = useCallback(async (workOrderId?: number): Promise<void> => {
     const jobs = pendingDfeJobsRef.current
     if (jobs.length === 0) return
 
@@ -980,6 +980,9 @@ export default function NewWorkOrderPage() {
       formData.append("faces", job.faces)
       formData.append("colors", job.colors || "1")
       formData.append("submit_mode", job.submitMode || "queue")
+      if (workOrderId && workOrderId > 0) {
+        formData.append("work_order_id", String(workOrderId))
+      }
       try {
         const printRes = await machineApi.submitPrintJob(job.machineId, formData)
         if (printRes.success) okCount += 1
@@ -1213,7 +1216,7 @@ export default function NewWorkOrderPage() {
 
       // Auto-send PDFs to HP Production Pro queue after a successful save (not drafts).
       if (!asDraft && createdStatus !== "draft") {
-        await submitPendingDfeJobs()
+        await submitPendingDfeJobs(createdId)
       } else {
         setPendingDfeJobs([])
       }
@@ -1322,7 +1325,7 @@ export default function NewWorkOrderPage() {
       const inv = res.data.invoice_number
       showAppToast("تم حفظ أمر الشغل وترحيله للمحاسب — في انتظار المراجعة والتنفيذ", "success")
       // Still queue print jobs so production can start once approved / operator loads held jobs.
-      await submitPendingDfeJobs()
+      await submitPendingDfeJobs(createdId)
       sessionStorage.removeItem(STORAGE_KEY)
       setOrderItems([])
       setInventoryDeductions([])

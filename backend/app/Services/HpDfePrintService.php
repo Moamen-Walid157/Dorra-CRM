@@ -104,7 +104,8 @@ final class HpDfePrintService
             (bool) $cfg['auto_send_to_press'],
             (string) $cfg['press_device_id'],
             (string) $cfg['press_queue'],
-            (string) ($cfg['press_device_name'] ?? $cfg['press_device_id'])
+            (string) ($cfg['press_device_name'] ?? $cfg['press_device_id']),
+            (string) ($cfg['return_jmf_url'] ?? '')
         );
 
         // Single submission path: hot-folder JDF only.
@@ -298,7 +299,25 @@ final class HpDfePrintService
             'press_device_name' => $pressDeviceName,
             'press_queue' => $pressQueue,
             'press_jmf_device_id' => $pressJmfDeviceId,
+            'return_jmf_url' => $this->buildReturnJmfUrl(),
         ];
+    }
+
+    /**
+     * URL Production Pro can POST when a job finishes (must be reachable from the DFE LAN).
+     */
+    public function buildReturnJmfUrl(): string
+    {
+        $token = trim((string) env('HP_DFE_RETURN_TOKEN', ''));
+        if ($token === '') {
+            return '';
+        }
+        $base = rtrim((string) env('HP_DFE_RETURN_BASE_URL', env('APP_URL', '')), '/');
+        if ($base === '') {
+            return '';
+        }
+
+        return $base . '/api/hp-dfe/return-jmf/' . rawurlencode($token);
     }
 
     /**
@@ -490,7 +509,8 @@ XML;
         bool $autoSendToPress = true,
         string $pressDeviceId = '',
         string $pressQueue = 'Print',
-        string $pressDeviceName = ''
+        string $pressDeviceName = '',
+        string $returnJmfUrl = ''
     ): string {
         $activation = $submitMode === self::MODE_HELD ? 'Held' : 'Active';
         $sides = $faces === '2' ? 'TwoSidedFlipY' : 'OneSidedFront';
@@ -509,6 +529,7 @@ XML;
             $submitMode === self::MODE_HELD ? 'Held' : ($pressQueue !== '' ? $pressQueue : 'Print')
         );
         $safeQueue = $this->xmlEscape($queueName);
+        $safeReturn = $returnJmfUrl !== '' ? $this->xmlEscape($returnJmfUrl) : '';
 
         $devicePool = '';
         $deviceLink = '';
@@ -534,6 +555,36 @@ XML;
 XML;
         }
 
+        // UsageCounter must be present in the ticket so AuditPool records ActualAmount (clicks).
+        $usageCounterPool = <<<XML
+
+    <UsageCounter Class="Parameter" CounterID="Impressions" CounterTypes="Impressions" ID="UC001" Status="Available"/>
+XML;
+        $usageCounterLink = <<<XML
+
+    <UsageCounterLink rRef="UC001" Usage="Input"/>
+XML;
+
+        $nodeInfoPool = '';
+        $nodeInfoLink = '';
+        if ($safeReturn !== '') {
+            $nodeInfoPool = <<<XML
+
+    <NodeInfo Class="Parameter" ID="NI001" Status="Available" JobPriority="50" TargetRoute="{$safeReturn}">
+      <GeneralID DataType="URL" IDUsage="ReturnJMF" IDValue="{$safeReturn}"/>
+      <GeneralID DataType="URL" IDUsage="ReturnURL" IDValue="{$safeReturn}"/>
+    </NodeInfo>
+XML;
+            $nodeInfoLink = <<<XML
+
+    <NodeInfoLink Usage="Input" rRef="NI001"/>
+XML;
+            $destinationComments .= <<<XML
+
+  <Comment Name="ReturnJMF">{$safeReturn}</Comment>
+XML;
+        }
+
         return <<<XML
 <?xml version="1.0" encoding="UTF-8"?>
 <JDF xmlns="http://www.CIP4.org/JDFSchema_1_1" Activation="{$activation}" DescriptiveName="{$safeName}" ID="{$safeJobId}" JobID="{$safeJobId}" JobPartID="{$safeJobId}" Status="Ready" Type="Combined" Types="DigitalPrinting" Version="1.3">
@@ -546,12 +597,12 @@ XML;
     </RunList>
     <Component Class="Quantity" ComponentType="FinalProduct" ID="CO001" Status="Unavailable"/>
     <DigitalPrintingParams Class="Parameter" ID="DPP001" Status="Available" Sides="{$sides}"/>
-    <ColorantControl Class="Parameter" ID="CC001" Status="Available" ProcessColorModel="{$processColorModel}"/>{$devicePool}
+    <ColorantControl Class="Parameter" ID="CC001" Status="Available" ProcessColorModel="{$processColorModel}"/>{$usageCounterPool}{$devicePool}{$nodeInfoPool}
   </ResourcePool>
   <ResourceLinkPool>
     <RunListLink Usage="Input" rRef="RL001"/>
     <DigitalPrintingParamsLink Usage="Input" rRef="DPP001"/>
-    <ColorantControlLink Usage="Input" rRef="CC001"/>{$deviceLink}
+    <ColorantControlLink Usage="Input" rRef="CC001"/>{$usageCounterLink}{$deviceLink}{$nodeInfoLink}
     <ComponentLink Amount="{$copies}" Usage="Output" rRef="CO001"/>
   </ResourceLinkPool>
 </JDF>

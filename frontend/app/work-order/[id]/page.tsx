@@ -246,6 +246,42 @@ export default function WorkOrderDetailsPage() {
           />
         </div>
 
+        {(order.print_jobs?.length ?? 0) > 0 && (
+          <div className="mx-4 mb-3 rounded-xl border border-border/50 bg-card p-4 md:mx-6 shadow-sm">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-foreground">نقرات المطبعة (Impressions)</h3>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                الإجمالي:{' '}
+                {(order.print_jobs ?? []).reduce((s, j) => s + (j.impressions ?? 0), 0) || '—'}
+                {(order.print_jobs ?? []).some((j) => j.impressions == null) ? ' (قيد التحديث)' : ''}
+              </span>
+            </div>
+            <ul className="space-y-2">
+              {(order.print_jobs ?? []).map((job) => (
+                <li
+                  key={job.id}
+                  className="flex flex-wrap items-center justify-between gap-2 text-xs border-b border-border/30 pb-2 last:border-0 last:pb-0"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-foreground truncate">
+                      {job.original_filename || job.job_name || job.dfe_job_id}
+                    </div>
+                    <div className="text-muted-foreground">
+                      {job.machine?.name ?? `ماكينة #${job.machine_id}`} · {job.status}
+                      {job.estimated_impressions != null
+                        ? ` · تقديري ${job.estimated_impressions}`
+                        : ''}
+                    </div>
+                  </div>
+                  <div className="tabular-nums font-semibold text-foreground shrink-0">
+                    {job.impressions != null ? `${job.impressions} نقرة` : '—'}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         <div className="space-y-0 px-4 md:px-6">
           {(order.sections ?? []).map((section, si) => {
             const copiesHint = collectSectionCopiesHint(section)
