@@ -320,7 +320,18 @@ final class HpDfeAuditService
         }
 
         $stamp = now('UTC')->format('Y-m-d\TH:i:s\Z');
+        $pressIdXml = htmlspecialchars($pressId, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        // Ask specifically for the press device first — printer UI meter lives there,
+        // not on the DFE / queue controllers which often report a higher counter.
         $queries = [
+            <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<JMF xmlns="http://www.CIP4.org/JDFSchema_1_1" SenderID="DorraCRM" TimeStamp="{$stamp}" Version="1.4">
+  <Query ID="q-Status" Type="Status">
+    <DeviceFilter DeviceIDs="{$pressIdXml}"/>
+  </Query>
+</JMF>
+XML,
             <<<XML
 <?xml version="1.0" encoding="UTF-8"?>
 <JMF xmlns="http://www.CIP4.org/JDFSchema_1_1" SenderID="DorraCRM" TimeStamp="{$stamp}" Version="1.4">
@@ -335,6 +346,7 @@ XML,
 XML,
         ];
 
+        // Prefer press controller URL first; DFE URL is last resort (often wrong meter).
         foreach ([
             sprintf('http://%s:%d/prodflow/jmf/%s', $host, $port, rawurlencode($pressId)),
             sprintf('http://%s:%d/dpp/jmf/dfe', $host, $port),
@@ -344,7 +356,7 @@ XML,
                 if ($xml === null) {
                     continue;
                 }
-                $counter = $this->extractProductionCounter($xml);
+                $counter = $this->extractProductionCounter($xml, $pressId);
                 if ($counter !== null) {
                     return $counter;
                 }
@@ -382,16 +394,119 @@ XML,
         return $job;
     }
 
-    private function extractProductionCounter(string $xml): ?int
+    /**
+     * Pick the meter that matches the Indigo press UI "Impressions".
+     *
+     * On HP Indigo, DeviceInfo.ProductionCounter is an internal/engine counter
+     * (~170M here) while the on-press screen shows GeneralID
+     * hpCustomerImpressionCounter (~155.8M). Prefer the customer counter.
+     */
+    private function extractProductionCounter(string $xml, ?string $preferDeviceId = null): ?int
     {
-        // Prefer DeviceInfo / Device Status ProductionCounter attributes.
-        if (preg_match_all('/\bProductionCounter="([0-9.]+)"/i', $xml, $m)) {
-            $vals = array_map(static fn ($v) => (int) round((float) $v), $m[1]);
-            // Lifetime meter — take the max reading in the response.
-            return max($vals);
+        $preferDeviceId = $preferDeviceId !== null ? trim($preferDeviceId) : '';
+
+        // 1) Customer / UI impression meter (scientific notation e.g. 1.55824773E8).
+        $customer = $this->extractGeneralIdCounter($xml, [
+            'hpCustomerImpressionCounter',
+            'HpCustomerImpressionCounter',
+            'CustomerImpressionCounter',
+            'TotalImpressions',
+        ]);
+        if ($customer !== null) {
+            Log::info('HP DFE meter using hpCustomerImpressionCounter (matches press UI)', [
+                'value' => $customer,
+                'prefer_device' => $preferDeviceId,
+            ]);
+
+            return $customer;
         }
-        if (preg_match('/IDUsage="(?:ProductionCounter|TotalImpressions|HpProductionCounter)"[^>]*IDValue="([0-9.]+)"/i', $xml, $g)) {
-            return (int) round((float) $g[1]);
+
+        /** @var array<int, array{device: string, value: int}> $byDevice */
+        $byDevice = [];
+
+        // 2) Fallback: DeviceInfo ProductionCounter scoped to press DeviceID.
+        if (preg_match_all('/<(?:DeviceInfo|Device)\b([^>]*)>/i', $xml, $blocks, PREG_SET_ORDER)) {
+            foreach ($blocks as $block) {
+                $attrs = $block[1];
+                if (! preg_match('/\bProductionCounter="([0-9.Ee+-]+)"/i', $attrs, $pc)) {
+                    continue;
+                }
+                $device = '';
+                if (preg_match('/\bDeviceID="([^"]*)"/i', $attrs, $d)) {
+                    $device = trim($d[1]);
+                }
+                $byDevice[] = [
+                    'device' => $device,
+                    'value' => (int) round((float) $pc[1]),
+                ];
+            }
+        }
+
+        if ($byDevice === [] && preg_match_all('/\bProductionCounter="([0-9.Ee+-]+)"/i', $xml, $m)) {
+            foreach ($m[1] as $v) {
+                $byDevice[] = ['device' => '', 'value' => (int) round((float) $v)];
+            }
+        }
+
+        if ($byDevice === []) {
+            return null;
+        }
+
+        if ($preferDeviceId !== '') {
+            foreach ($byDevice as $row) {
+                if (strcasecmp($row['device'], $preferDeviceId) === 0) {
+                    return $row['value'];
+                }
+            }
+            foreach ($byDevice as $row) {
+                if ($row['device'] !== ''
+                    && (stripos($row['device'], $preferDeviceId) !== false
+                        || stripos($preferDeviceId, $row['device']) !== false)
+                ) {
+                    return $row['value'];
+                }
+            }
+        }
+
+        foreach ($byDevice as $row) {
+            if ($row['device'] !== '' && preg_match('/^HPI\d+/i', $row['device'])) {
+                return $row['value'];
+            }
+        }
+
+        return count($byDevice) === 1 ? $byDevice[0]['value'] : null;
+    }
+
+    /**
+     * @param  list<string>  $idUsages
+     */
+    private function extractGeneralIdCounter(string $xml, array $idUsages): ?int
+    {
+        foreach ($idUsages as $usage) {
+            $q = preg_quote($usage, '/');
+            // <GeneralID IDUsage="hpCustomerImpressionCounter" IDValue="1.55824773E8"/>
+            if (preg_match(
+                '/<GeneralID\b[^>]*\bIDUsage="'.$q.'"[^>]*\bIDValue="([0-9.Ee+-]+)"[^>]*\/?>/i',
+                $xml,
+                $g
+            )) {
+                return (int) round((float) $g[1]);
+            }
+            if (preg_match(
+                '/<GeneralID\b[^>]*\bIDValue="([0-9.Ee+-]+)"[^>]*\bIDUsage="'.$q.'"[^>]*\/?>/i',
+                $xml,
+                $g
+            )) {
+                return (int) round((float) $g[1]);
+            }
+            // Attribute-order-agnostic fallback without requiring GeneralID tag name.
+            if (preg_match(
+                '/IDUsage="'.$q.'"[^>]*IDValue="([0-9.Ee+-]+)"/i',
+                $xml,
+                $g
+            )) {
+                return (int) round((float) $g[1]);
+            }
         }
 
         return null;
