@@ -985,10 +985,17 @@ export default function NewWorkOrderPage() {
       }
       const pages = job.pages != null && job.pages > 0 ? job.pages : null
       if (pages != null) {
+        // Clicks = عدد الألوان × صفحات الملف × الكمية
+        const colorFactor = (() => {
+          const c = String(job.colors || "1").toLowerCase()
+          if (c === "black" || c === "inkjet" || c === "اسود" || c === "أسود") return 1
+          const n = Number(c)
+          return Number.isFinite(n) && n > 0 ? Math.min(7, Math.floor(n)) : 1
+        })()
         formData.append("pages", String(pages))
         formData.append(
           "estimated_impressions",
-          String(pages * Math.max(1, job.copies))
+          String(colorFactor * pages * Math.max(1, job.copies))
         )
       }
       try {

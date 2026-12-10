@@ -62,9 +62,13 @@ class MachinePrintJobController extends Controller
             $record = null;
             if (Schema::hasTable('machine_print_jobs')) {
                 $pages = isset($validated['pages']) ? (int) $validated['pages'] : null;
+                $colorCode = (string) ($validated['colors'] ?? '1');
+                // Prefer client-provided estimate, else colors × pages × quantity.
                 $estimated = isset($validated['estimated_impressions'])
                     ? (int) $validated['estimated_impressions']
-                    : ($pages !== null ? max(0, $pages) * max(1, $copies) : null);
+                    : ($pages !== null
+                        ? $this->printService->estimateImpressions($colorCode, $pages, $copies)
+                        : null);
 
                 $record = MachinePrintJob::query()->create([
                     'work_order_id' => $validated['work_order_id'] ?? null,

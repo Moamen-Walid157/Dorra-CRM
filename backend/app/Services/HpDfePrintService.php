@@ -514,9 +514,10 @@ XML;
     ): string {
         $activation = $submitMode === self::MODE_HELD ? 'Held' : 'Active';
         $sides = $faces === '2' ? 'TwoSidedFlipY' : 'OneSidedFront';
-        $processColorModel = $this->isMonochrome($colors) ? 'DeviceGray' : 'DeviceCMYK';
+        $processColorModel = $this->processColorModel($colors);
+        $colorCount = $this->colorClickFactor($colors);
         $colorLabel = $this->colorsLabel($colors);
-        $safeName = $this->xmlEscape($jobName . ' · ' . $colorLabel . ' · ' . ($faces === '2' ? 'وجهين' : 'وجه واحد'));
+        $safeName = $this->xmlEscape($jobName . ' · ' . $colorLabel . ' · ' . ($faces === '2' ? 'وجهين' : 'وجه واحد') . ' · ×' . $copies);
         $safeUrl = $this->xmlEscape($fileUrl);
         $safeJobId = $this->xmlEscape($jobId);
 
@@ -585,19 +586,33 @@ XML;
 XML;
         }
 
+        $safeColors = $this->xmlEscape($colors);
+        // Specs the operator selected in CRM — applied as DFE/press ticket defaults.
+        $specsComments = <<<XML
+
+  <Comment Name="DorraCRM">colors={$safeColors}; color_count={$colorCount}; faces={$faces}; copies={$copies}; mode={$submitMode}; auto_press={$routeToPress}</Comment>
+  <Comment Name="PrintColors">{$safeColors}</Comment>
+  <Comment Name="ColorCount">{$colorCount}</Comment>
+  <Comment Name="Faces">{$faces}</Comment>
+  <Comment Name="Copies">{$copies}</Comment>
+XML;
+
         return <<<XML
 <?xml version="1.0" encoding="UTF-8"?>
 <JDF xmlns="http://www.CIP4.org/JDFSchema_1_1" Activation="{$activation}" DescriptiveName="{$safeName}" ID="{$safeJobId}" JobID="{$safeJobId}" JobPartID="{$safeJobId}" Status="Ready" Type="Combined" Types="DigitalPrinting" Version="1.3">
-  <Comment Name="DorraCRM">colors={$this->xmlEscape($colors)}; faces={$faces}; copies={$copies}; mode={$submitMode}; auto_press={$routeToPress}</Comment>{$destinationComments}
+{$specsComments}{$destinationComments}
   <ResourcePool>
-    <RunList Class="Parameter" ID="RL001" Status="Available">
+    <RunList Class="Parameter" ID="RL001" Status="Available" DocCopies="{$copies}" PageCopies="1">
       <LayoutElement>
         <FileSpec MimeType="application/pdf" URL="{$safeUrl}"/>
       </LayoutElement>
     </RunList>
     <Component Class="Quantity" ComponentType="FinalProduct" ID="CO001" Status="Unavailable"/>
     <DigitalPrintingParams Class="Parameter" ID="DPP001" Status="Available" Sides="{$sides}"/>
-    <ColorantControl Class="Parameter" ID="CC001" Status="Available" ProcessColorModel="{$processColorModel}"/>{$usageCounterPool}{$devicePool}{$nodeInfoPool}
+    <ColorantControl Class="Parameter" ID="CC001" Status="Available" ProcessColorModel="{$processColorModel}">
+      <GeneralID DataType="integer" IDUsage="DorraColorCount" IDValue="{$colorCount}"/>
+      <GeneralID DataType="string" IDUsage="DorraColorCode" IDValue="{$safeColors}"/>
+    </ColorantControl>{$usageCounterPool}{$devicePool}{$nodeInfoPool}
   </ResourcePool>
   <ResourceLinkPool>
     <RunListLink Usage="Input" rRef="RL001"/>
@@ -607,6 +622,52 @@ XML;
   </ResourceLinkPool>
 </JDF>
 XML;
+    }
+
+    /**
+     * Clicks estimate factor from CRM color selection:
+     * black/inkjet/1 → 1, "2"→2 … "7"→7
+     */
+    public function colorClickFactor(string $colors): int
+    {
+        $c = strtolower(trim($colors));
+        if ($c === '' || $c === 'black' || $c === 'اسود' || $c === 'أسود' || $c === 'inkjet' || $c === 'انك جيت') {
+            return 1;
+        }
+        if (ctype_digit($c)) {
+            return max(1, min(7, (int) $c));
+        }
+
+        return 1;
+    }
+
+    /** Estimated Indigo clicks = colorCount × pages × quantity */
+    public function estimateImpressions(string $colors, int $pages, int $copies): int
+    {
+        return $this->colorClickFactor($colors) * max(0, $pages) * max(1, $copies);
+    }
+
+    /**
+     * Map CRM color choice onto Production Pro ColorantControl/@ProcessColorModel
+     * (values from KnownDevices AllowedValueList).
+     */
+    private function processColorModel(string $colors): string
+    {
+        $c = strtolower(trim($colors));
+        if ($this->isMonochrome($colors) || $c === '1') {
+            return 'DeviceGray';
+        }
+
+        return match ($c) {
+            '2' => 'DeviceCMY',
+            '3' => 'DeviceCMY',
+            '4' => 'DeviceCMYK',
+            '5' => 'DeviceCMYK_k',
+            '6' => 'DeviceCMYK_cm',
+            '7' => 'DeviceCMYK_cmk',
+            'inkjet' => 'DeviceCMYK',
+            default => 'DeviceCMYK',
+        };
     }
 
     private function buildFileUrl(string $shareHost, string $jobsShareName, string $assetFolder, string $remoteName): string

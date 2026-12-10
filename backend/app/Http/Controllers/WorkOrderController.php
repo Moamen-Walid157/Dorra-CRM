@@ -129,7 +129,12 @@ class WorkOrderController extends Controller
                         if ($job->estimated_impressions === null) {
                             $pages = (int) ($pageCounts[$job->work_order_id] ?? 0);
                             if ($pages > 0) {
-                                $job->estimated_impressions = $pages * max(1, (int) $job->copies);
+                                $factor = 1;
+                                $c = strtolower(trim((string) ($job->colors ?? '1')));
+                                if (ctype_digit($c)) {
+                                    $factor = max(1, min(7, (int) $c));
+                                }
+                                $job->estimated_impressions = $factor * $pages * max(1, (int) $job->copies);
                                 $changed = true;
                             }
                         }
