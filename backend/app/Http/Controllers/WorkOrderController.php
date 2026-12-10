@@ -182,7 +182,16 @@ class WorkOrderController extends Controller
         $showPricesInList = $isAdmin
             || $this->userHasPermission($user, 'work_orders.pending')
             || $this->userHasPermission($user, 'clients.contract_school_followup');
-        $items = collect($orders->items())->map(function (WorkOrder $wo) use ($showPricesInList) {
+        $pageIds = collect($orders->items())->pluck('id')->all();
+        $meterByWo = collect();
+        if ($pageIds !== [] && Schema::hasTable('machine_print_jobs')) {
+            $meterByWo = \App\Models\MachinePrintJob::query()
+                ->whereIn('work_order_id', $pageIds)
+                ->get(['work_order_id', 'machine_counter_before', 'machine_counter_after'])
+                ->groupBy('work_order_id');
+        }
+
+        $items = collect($orders->items())->map(function (WorkOrder $wo) use ($showPricesInList, $meterByWo) {
             $wo->append('production_status');
             if (!$showPricesInList) {
                 $wo->makeHidden(['total']);
@@ -196,6 +205,12 @@ class WorkOrderController extends Controller
             }
             $wo->setAttribute('printer_impressions', $impressions);
             $wo->setAttribute('printer_estimated_impressions', $estimated);
+
+            $meterJobs = $meterByWo->get($wo->id, collect());
+            $befores = $meterJobs->pluck('machine_counter_before')->filter(fn ($v) => $v !== null);
+            $afters = $meterJobs->pluck('machine_counter_after')->filter(fn ($v) => $v !== null);
+            $wo->setAttribute('printer_counter_before', $befores->isEmpty() ? null : (int) $befores->min());
+            $wo->setAttribute('printer_counter_after', $afters->isEmpty() ? null : (int) $afters->max());
 
             return $wo;
         })->all();
@@ -1673,6 +1688,9 @@ class WorkOrderController extends Controller
                     'status' => $j->status,
                     'estimated_impressions' => $j->estimated_impressions,
                     'impressions' => $j->impressions,
+                    'machine_counter_before' => $j->machine_counter_before,
+                    'machine_counter_after' => $j->machine_counter_after,
+                    'machine_counter_delta' => method_exists($j, 'meterDelta') ? $j->meterDelta() : null,
                     'sheets' => $j->sheets,
                     'completed_at' => $j->completed_at?->toISOString(),
                     'created_at' => $j->created_at?->toISOString(),
@@ -1703,6 +1721,26 @@ class WorkOrderController extends Controller
                 }
 
                 return (int) $jobs->sum(fn ($j) => (int) ($j->estimated_impressions ?? 0));
+            })(),
+            'printer_counter_before' => (static function () use ($workOrder) {
+                if (! Schema::hasTable('machine_print_jobs')) {
+                    return null;
+                }
+                $jobs = $workOrder->relationLoaded('printJobs')
+                    ? $workOrder->printJobs
+                    : $workOrder->printJobs()->get();
+                $vals = $jobs->pluck('machine_counter_before')->filter(fn ($v) => $v !== null);
+                return $vals->isEmpty() ? null : (int) $vals->min();
+            })(),
+            'printer_counter_after' => (static function () use ($workOrder) {
+                if (! Schema::hasTable('machine_print_jobs')) {
+                    return null;
+                }
+                $jobs = $workOrder->relationLoaded('printJobs')
+                    ? $workOrder->printJobs
+                    : $workOrder->printJobs()->get();
+                $vals = $jobs->pluck('machine_counter_after')->filter(fn ($v) => $v !== null);
+                return $vals->isEmpty() ? null : (int) $vals->max();
             })(),
             'status' => $workOrder->status,
             'price_profile' => $workOrder->price_profile,

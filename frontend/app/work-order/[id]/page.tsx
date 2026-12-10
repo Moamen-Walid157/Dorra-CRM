@@ -249,13 +249,46 @@ export default function WorkOrderDetailsPage() {
         {(order.print_jobs?.length ?? 0) > 0 && (
           <div className="mx-4 mb-3 rounded-xl border border-border/50 bg-card p-4 md:mx-6 shadow-sm">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-foreground">نقرات المطبعة (Impressions)</h3>
+              <h3 className="text-sm font-bold text-foreground">كلكات الطابعة وعداد الماكينة</h3>
               <span className="text-xs text-muted-foreground tabular-nums">
-                الإجمالي:{' '}
-                {(order.print_jobs ?? []).reduce((s, j) => s + (j.impressions ?? 0), 0) || '—'}
+                المستهلك:{' '}
+                {order.printer_impressions != null
+                  ? order.printer_impressions
+                  : (order.print_jobs ?? []).reduce((s, j) => s + (j.impressions ?? 0), 0) || '—'}
                 {(order.print_jobs ?? []).some((j) => j.impressions == null) ? ' (قيد التحديث)' : ''}
               </span>
             </div>
+            {(order.printer_counter_before != null || order.printer_counter_after != null) && (
+              <div className="mb-3 flex flex-wrap gap-4 text-xs tabular-nums text-muted-foreground">
+                <span>
+                  عداد قبل:{' '}
+                  <span className="font-semibold text-foreground">
+                    {order.printer_counter_before != null
+                      ? order.printer_counter_before.toLocaleString('en-US')
+                      : '—'}
+                  </span>
+                </span>
+                <span>
+                  عداد بعد:{' '}
+                  <span className="font-semibold text-foreground">
+                    {order.printer_counter_after != null
+                      ? order.printer_counter_after.toLocaleString('en-US')
+                      : '—'}
+                  </span>
+                </span>
+                {order.printer_counter_before != null &&
+                  order.printer_counter_after != null && (
+                    <span>
+                      الفرق:{' '}
+                      <span className="font-semibold text-foreground">
+                        {(
+                          order.printer_counter_after - order.printer_counter_before
+                        ).toLocaleString('en-US')}
+                      </span>
+                    </span>
+                  )}
+              </div>
+            )}
             <ul className="space-y-2">
               {(order.print_jobs ?? []).map((job) => (
                 <li
@@ -272,9 +305,19 @@ export default function WorkOrderDetailsPage() {
                         ? ` · تقديري ${job.estimated_impressions}`
                         : ''}
                     </div>
+                    {(job.machine_counter_before != null || job.machine_counter_after != null) && (
+                      <div className="mt-0.5 text-muted-foreground tabular-nums">
+                        عداد: {job.machine_counter_before?.toLocaleString('en-US') ?? '—'}
+                        {' → '}
+                        {job.machine_counter_after?.toLocaleString('en-US') ?? '—'}
+                        {job.machine_counter_delta != null
+                          ? ` (Δ ${job.machine_counter_delta.toLocaleString('en-US')})`
+                          : ''}
+                      </div>
+                    )}
                   </div>
                   <div className="tabular-nums font-semibold text-foreground shrink-0">
-                    {job.impressions != null ? `${job.impressions} نقرة` : '—'}
+                    {job.impressions != null ? `${job.impressions} كلك` : '—'}
                   </div>
                 </li>
               ))}

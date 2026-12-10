@@ -70,6 +70,9 @@ class MachinePrintJobController extends Controller
                         ? $this->printService->estimateImpressions($colorCode, $pages, $copies)
                         : null);
 
+                // Snapshot press ProductionCounter before this job starts.
+                $counterBefore = $this->auditService->readPressProductionCounter($machine);
+
                 $record = MachinePrintJob::query()->create([
                     'work_order_id' => $validated['work_order_id'] ?? null,
                     'machine_id' => $machine->id,
@@ -83,11 +86,13 @@ class MachinePrintJobController extends Controller
                     'submit_mode' => $result['submit_mode'],
                     'status' => MachinePrintJob::STATUS_SUBMITTED,
                     'estimated_impressions' => $estimated,
+                    'machine_counter_before' => $counterBefore,
                     'asset_unc' => $result['asset_unc'] ?? null,
                     'jdf_unc' => $result['jdf_unc'] ?? null,
                 ]);
                 $result['print_job_id'] = $record->id;
                 $result['estimated_impressions'] = $estimated;
+                $result['machine_counter_before'] = $counterBefore;
             }
 
             $autoPress = ! empty($result['auto_send_to_press']);
@@ -163,6 +168,8 @@ class MachinePrintJobController extends Controller
 
         $impressions = $rows->sum(fn ($r) => (int) ($r['impressions'] ?? 0));
         $estimated = $rows->sum(fn ($r) => (int) ($r['estimated_impressions'] ?? 0));
+        $befores = $rows->pluck('machine_counter_before')->filter(fn ($v) => $v !== null);
+        $afters = $rows->pluck('machine_counter_after')->filter(fn ($v) => $v !== null);
 
         return response()->json([
             'success' => true,
@@ -176,6 +183,8 @@ class MachinePrintJobController extends Controller
                 'print_jobs' => $rows,
                 'printer_impressions' => $impressions > 0 ? (int) $impressions : null,
                 'printer_estimated_impressions' => $estimated > 0 ? (int) $estimated : null,
+                'printer_counter_before' => $befores->isNotEmpty() ? (int) $befores->min() : null,
+                'printer_counter_after' => $afters->isNotEmpty() ? (int) $afters->max() : null,
             ],
         ]);
     }
@@ -210,6 +219,9 @@ class MachinePrintJobController extends Controller
             'status' => $j->status,
             'estimated_impressions' => $j->estimated_impressions,
             'impressions' => $j->impressions,
+            'machine_counter_before' => $j->machine_counter_before,
+            'machine_counter_after' => $j->machine_counter_after,
+            'machine_counter_delta' => $j->meterDelta(),
             'sheets' => $j->sheets,
             'ink_impressions' => $j->ink_impressions,
             'printed_at' => $j->printed_at?->toISOString(),

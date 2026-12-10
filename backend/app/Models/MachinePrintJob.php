@@ -35,6 +35,8 @@ class MachinePrintJob extends Model
         'status',
         'estimated_impressions',
         'impressions',
+        'machine_counter_before',
+        'machine_counter_after',
         'sheets',
         'ink_impressions',
         'asset_unc',
@@ -48,11 +50,24 @@ class MachinePrintJob extends Model
         'copies' => 'integer',
         'estimated_impressions' => 'integer',
         'impressions' => 'integer',
+        'machine_counter_before' => 'integer',
+        'machine_counter_after' => 'integer',
         'sheets' => 'integer',
         'ink_impressions' => 'array',
         'printed_at' => 'datetime',
         'completed_at' => 'datetime',
     ];
+
+    /** Consumed clicks from press meter: after − before (when both known). */
+    public function meterDelta(): ?int
+    {
+        if ($this->machine_counter_before === null || $this->machine_counter_after === null) {
+            return null;
+        }
+        $delta = (int) $this->machine_counter_after - (int) $this->machine_counter_before;
+
+        return $delta >= 0 ? $delta : null;
+    }
 
     public function workOrder(): BelongsTo
     {

@@ -268,6 +268,12 @@ final class HpDfeAuditService
             }
         }
 
+        // Prefer meter delta (after − before) as consumed clicks when available.
+        $delta = $job->meterDelta();
+        if ($delta !== null && $delta > 0) {
+            $job->impressions = $delta;
+        }
+
         // If print finished but AuditPool had no clicks, fall back to estimated.
         if (
             $job->impressions === null
@@ -286,10 +292,109 @@ final class HpDfeAuditService
             'print_job_id' => $job->id,
             'dfe_job_id' => $job->dfe_job_id,
             'impressions' => $job->impressions,
+            'counter_before' => $job->machine_counter_before,
+            'counter_after' => $job->machine_counter_after,
             'status' => $job->status,
         ]);
 
         return $job;
+    }
+
+    /**
+     * Read Indigo / Production Pro ProductionCounter (lifetime meter on the press).
+     */
+    public function readPressProductionCounter(Machine $machine): ?int
+    {
+        $host = trim((string) ($machine->dfe_host ?: env('HP_DFE_HOST', '')));
+        $port = (int) ($machine->jmf_port ?: env('HP_DFE_JMF_PORT', 8080));
+        if ($host === '' || $port < 1) {
+            return null;
+        }
+
+        $pressId = trim((string) (
+            $machine->press_device_id
+            ?: env('HP_DFE_PRESS_JMF_DEVICE_ID', 'HPI7800')
+        )) ?: 'HPI7800';
+        if (filter_var($pressId, FILTER_VALIDATE_IP) || ! preg_match('/^HPI\d+/i', $pressId)) {
+            $pressId = trim((string) env('HP_DFE_PRESS_JMF_DEVICE_ID', 'HPI7800')) ?: 'HPI7800';
+        }
+
+        $stamp = now('UTC')->format('Y-m-d\TH:i:s\Z');
+        $queries = [
+            <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<JMF xmlns="http://www.CIP4.org/JDFSchema_1_1" SenderID="DorraCRM" TimeStamp="{$stamp}" Version="1.4">
+  <Query ID="q-Status" Type="Status"/>
+</JMF>
+XML,
+            <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<JMF xmlns="http://www.CIP4.org/JDFSchema_1_1" SenderID="DorraCRM" TimeStamp="{$stamp}" Version="1.4">
+  <Query ID="q-KnownDevices" Type="KnownDevices"/>
+</JMF>
+XML,
+        ];
+
+        foreach ([
+            sprintf('http://%s:%d/prodflow/jmf/%s', $host, $port, rawurlencode($pressId)),
+            sprintf('http://%s:%d/dpp/jmf/dfe', $host, $port),
+        ] as $url) {
+            foreach ($queries as $body) {
+                $xml = $this->postJmf($url, $body);
+                if ($xml === null) {
+                    continue;
+                }
+                $counter = $this->extractProductionCounter($xml);
+                if ($counter !== null) {
+                    return $counter;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    public function captureCounterAfter(MachinePrintJob $job): MachinePrintJob
+    {
+        $machine = $job->machine ?? Machine::query()->find($job->machine_id);
+        if (! $machine instanceof Machine) {
+            return $job;
+        }
+        $after = $this->readPressProductionCounter($machine);
+        if ($after === null) {
+            return $job;
+        }
+        $job->machine_counter_after = $after;
+        $delta = $job->meterDelta();
+        if ($delta !== null && $delta > 0) {
+            $job->impressions = $delta;
+            if (in_array($job->status, [
+                MachinePrintJob::STATUS_SUBMITTED,
+                MachinePrintJob::STATUS_RIPPING,
+                MachinePrintJob::STATUS_PRINTING,
+            ], true)) {
+                $job->status = MachinePrintJob::STATUS_COMPLETED;
+            }
+            $job->completed_at = $job->completed_at ?? now();
+        }
+        $job->save();
+
+        return $job;
+    }
+
+    private function extractProductionCounter(string $xml): ?int
+    {
+        // Prefer DeviceInfo / Device Status ProductionCounter attributes.
+        if (preg_match_all('/\bProductionCounter="([0-9.]+)"/i', $xml, $m)) {
+            $vals = array_map(static fn ($v) => (int) round((float) $v), $m[1]);
+            // Lifetime meter — take the max reading in the response.
+            return max($vals);
+        }
+        if (preg_match('/IDUsage="(?:ProductionCounter|TotalImpressions|HpProductionCounter)"[^>]*IDValue="([0-9.]+)"/i', $xml, $g)) {
+            return (int) round((float) $g[1]);
+        }
+
+        return null;
     }
 
     /**
@@ -441,6 +546,7 @@ final class HpDfeAuditService
 
         $beforeImp = $job->impressions;
         $beforeStatus = $job->status;
+        $beforeAfter = $job->machine_counter_after;
 
         foreach ($bodies as $xml) {
             if (! str_contains($xml, $job->dfe_job_id) && count($bodies) > 1) {
@@ -467,13 +573,16 @@ final class HpDfeAuditService
             ) {
                 $this->applyParsedToJob($job->fresh(), $parsed, $xml);
                 $job->refresh();
-                if ($job->impressions !== $beforeImp || $job->status !== $beforeStatus) {
-                    return true;
-                }
             }
         }
 
-        return false;
+        // Always try to refresh press meter after sync (for before/after display).
+        $this->captureCounterAfter($job->fresh() ?? $job);
+        $job->refresh();
+
+        return $job->impressions !== $beforeImp
+            || $job->status !== $beforeStatus
+            || $job->machine_counter_after !== $beforeAfter;
     }
 
     private function queryJobStatus(string $jmfUrl, string $jobId): ?string

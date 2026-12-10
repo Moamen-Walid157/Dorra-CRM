@@ -776,6 +776,10 @@ export interface WorkOrder {
   printer_impressions?: number | null
   /** Sum of estimated impressions from submit */
   printer_estimated_impressions?: number | null
+  /** Press meter reading before print job(s) */
+  printer_counter_before?: number | null
+  /** Press meter reading after print job(s) */
+  printer_counter_after?: number | null
   created_at: string
   updated_at: string
   work_order_items?: WorkOrderItem[]
@@ -1000,6 +1004,8 @@ export const workOrderApi = {
       print_jobs: WorkOrderPrintJob[]
       printer_impressions: number | null
       printer_estimated_impressions: number | null
+      printer_counter_before: number | null
+      printer_counter_after: number | null
     }>
   > =>
     apiClient.post(`/work-orders/${workOrderId}/sync-print-impressions`, {}),
@@ -4569,6 +4575,11 @@ export interface WorkOrderPrintJob {
   status: string
   estimated_impressions?: number | null
   impressions?: number | null
+  /** Indigo ProductionCounter before job */
+  machine_counter_before?: number | null
+  /** Indigo ProductionCounter after job */
+  machine_counter_after?: number | null
+  machine_counter_delta?: number | null
   sheets?: number | null
   completed_at?: string | null
   created_at?: string | null

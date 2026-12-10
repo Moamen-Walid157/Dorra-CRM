@@ -403,7 +403,9 @@ export function WorkOrderInvoiceHistory({ hidePrices = false, hideEdit = false, 
                 syncRes.success &&
                 syncRes.data &&
                 (syncRes.data.printer_impressions != null ||
-                  syncRes.data.printer_estimated_impressions != null)
+                  syncRes.data.printer_estimated_impressions != null ||
+                  syncRes.data.printer_counter_before != null ||
+                  syncRes.data.printer_counter_after != null)
               ) {
                 changed = true
                 setOrders((prev) =>
@@ -414,6 +416,10 @@ export function WorkOrderInvoiceHistory({ hidePrices = false, hideEdit = false, 
                           printer_impressions: syncRes.data!.printer_impressions,
                           printer_estimated_impressions:
                             syncRes.data!.printer_estimated_impressions,
+                          printer_counter_before:
+                            syncRes.data!.printer_counter_before,
+                          printer_counter_after:
+                            syncRes.data!.printer_counter_after,
                         }
                       : row
                   )
@@ -896,6 +902,7 @@ export function WorkOrderInvoiceHistory({ hidePrices = false, hideEdit = false, 
                       <th className="py-3 px-3 font-bold text-foreground">الحالة</th>
                       <th className="py-3 px-3 font-bold text-foreground">التنفيذ</th>
                       <th className="py-3 px-3 font-bold text-foreground whitespace-nowrap">كلكات الطابعة</th>
+                      <th className="py-3 px-3 font-bold text-foreground whitespace-nowrap">عداد الماكينة</th>
                       <th className="w-12 py-3 px-2 font-bold text-foreground"> </th>
                     </tr>
                   </thead>
@@ -1008,6 +1015,27 @@ export function WorkOrderInvoiceHistory({ hidePrices = false, hideEdit = false, 
                                       </span>
                                     )
                                   : "—"}
+                            </td>
+                            <td className="py-2 px-3 align-middle tabular-nums text-foreground text-xs">
+                              {order.printer_counter_before != null ||
+                              order.printer_counter_after != null ? (
+                                <div className="flex flex-col gap-0.5" title="عداد الإنتاج قبل وبعد الطباعة">
+                                  <span>
+                                    قبل:{" "}
+                                    {order.printer_counter_before != null
+                                      ? order.printer_counter_before.toLocaleString("en-US")
+                                      : "—"}
+                                  </span>
+                                  <span>
+                                    بعد:{" "}
+                                    {order.printer_counter_after != null
+                                      ? order.printer_counter_after.toLocaleString("en-US")
+                                      : "—"}
+                                  </span>
+                                </div>
+                              ) : (
+                                "—"
+                              )}
                             </td>
                             <td className="py-2 px-1 align-middle" onClick={(e) => e.stopPropagation()}>
                               <DropdownMenu dir="rtl">
