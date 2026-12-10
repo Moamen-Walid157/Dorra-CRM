@@ -386,8 +386,48 @@ export function WorkOrderInvoiceHistory({ hidePrices = false, hideEdit = false, 
     })
     setLoading(false)
     if (res.success && res.data) {
-      setOrders(res.data.items || [])
+      const items = res.data.items || []
+      setOrders(items)
       setPagination(res.data.pagination || { current_page: 1, last_page: 1, per_page: 20, total: 0 })
+      // Background: ask DFE for clicks on rows still showing "—"
+      const needClicks = items
+        .filter((o) => o.printer_impressions == null)
+        .slice(0, 5)
+      if (needClicks.length > 0) {
+        void (async () => {
+          let changed = false
+          for (const o of needClicks) {
+            try {
+              const syncRes = await workOrderApi.syncPrintImpressions(o.id)
+              if (
+                syncRes.success &&
+                syncRes.data &&
+                (syncRes.data.printer_impressions != null ||
+                  syncRes.data.printer_estimated_impressions != null)
+              ) {
+                changed = true
+                setOrders((prev) =>
+                  prev.map((row) =>
+                    row.id === o.id
+                      ? {
+                          ...row,
+                          printer_impressions: syncRes.data!.printer_impressions,
+                          printer_estimated_impressions:
+                            syncRes.data!.printer_estimated_impressions,
+                        }
+                      : row
+                  )
+                )
+              }
+            } catch {
+              /* ignore background sync errors */
+            }
+          }
+          if (changed) {
+            /* already patched rows above */
+          }
+        })()
+      }
     }
   }
 

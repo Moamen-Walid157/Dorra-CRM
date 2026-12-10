@@ -1038,6 +1038,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/machines/{machine}/print-jobs', [MachinePrintJobController::class, 'store']);
     Route::post('/machines/{machine}/print-connection/test', [MachinePrintJobController::class, 'test']);
     Route::get('/work-orders/{workOrder}/print-jobs', [MachinePrintJobController::class, 'forWorkOrder']);
+    Route::post('/work-orders/{workOrder}/sync-print-impressions', [MachinePrintJobController::class, 'syncWorkOrder']);
 
     // --- Work Order Items (عناصر أمر الشغل) ---
     Route::get('/work-orders/{workOrderId}/items', [WorkOrderItemController::class, 'index']);

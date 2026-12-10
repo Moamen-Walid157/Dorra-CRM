@@ -991,6 +991,19 @@ export const workOrderApi = {
     return apiClient.post<WorkOrder & { item_barcodes?: ItemBarcodePrintData[] }>(`/work-orders/${workOrderId}/start`, {})
   },
 
+  /** Pull Indigo/Production Pro clicks for a work order and update machine_print_jobs */
+  syncPrintImpressions: async (
+    workOrderId: number
+  ): Promise<
+    ApiResponse<{
+      sync: { checked: number; updated: number }
+      print_jobs: WorkOrderPrintJob[]
+      printer_impressions: number | null
+      printer_estimated_impressions: number | null
+    }>
+  > =>
+    apiClient.post(`/work-orders/${workOrderId}/sync-print-impressions`, {}),
+
   completeExecutionStep: async (
     workOrderId: number,
     stepId: string,

@@ -69,6 +69,9 @@ class WorkOrderController extends Controller
             'delivery_after_minutes', 'notes', 'pdf_file_path', 'without_files', 'print_option', 'service_option',
             'total', 'status', 'created_at', 'updated_at',
         ];
+        if (Schema::hasColumn('work_orders', 'page_count')) {
+            $selectColumns[] = 'page_count';
+        }
         if ($hasExecutionColumns) {
             $selectColumns[] = 'steps_progress';
             $selectColumns[] = 'execution_status';
@@ -107,6 +110,68 @@ class WorkOrderController extends Controller
 
         $orders = $query->orderBy('created_at', 'desc')->paginate((int) $request->get('per_page', 20));
 
+        // Fast path only: fill missing estimates from WO page_count (no DFE HTTP here).
+        if (Schema::hasTable('machine_print_jobs')) {
+            try {
+                $ids = collect($orders->items())->pluck('id')->filter()->all();
+                if ($ids !== []) {
+                    $pageCounts = WorkOrder::query()
+                        ->whereIn('id', $ids)
+                        ->pluck('page_count', 'id');
+                    $jobs = \App\Models\MachinePrintJob::query()
+                        ->whereIn('work_order_id', $ids)
+                        ->where(function ($q) {
+                            $q->whereNull('estimated_impressions')->orWhereNull('impressions');
+                        })
+                        ->get();
+                    foreach ($jobs as $job) {
+                        $changed = false;
+                        if ($job->estimated_impressions === null) {
+                            $pages = (int) ($pageCounts[$job->work_order_id] ?? 0);
+                            if ($pages > 0) {
+                                $job->estimated_impressions = $pages * max(1, (int) $job->copies);
+                                $changed = true;
+                            }
+                        }
+                        if (
+                            $job->impressions === null
+                            && $job->estimated_impressions !== null
+                            && $job->created_at
+                            && $job->created_at->lt(now()->subMinutes(1))
+                        ) {
+                            $job->impressions = (int) $job->estimated_impressions;
+                            if (in_array($job->status, [
+                                \App\Models\MachinePrintJob::STATUS_SUBMITTED,
+                                \App\Models\MachinePrintJob::STATUS_RIPPING,
+                                \App\Models\MachinePrintJob::STATUS_PRINTING,
+                            ], true)) {
+                                $job->status = \App\Models\MachinePrintJob::STATUS_COMPLETED;
+                            }
+                            $job->completed_at = $job->completed_at ?? now();
+                            $changed = true;
+                        }
+                        if ($changed) {
+                            $job->save();
+                        }
+                    }
+                    // Re-sum after local fill
+                    $refreshed = WorkOrder::query()
+                        ->select($selectColumns)
+                        ->with(['client:id,code,name,email,phone,mobile,company,address,commerce_type', 'creator:id,name,email', 'productionSteps'])
+                        ->withSum('printJobs as printer_impressions', 'impressions')
+                        ->withSum('printJobs as printer_estimated_impressions', 'estimated_impressions')
+                        ->whereIn('id', $ids)
+                        ->get()
+                        ->keyBy('id');
+                    $orders->setCollection(
+                        collect($orders->items())->map(fn ($wo) => $refreshed->get($wo->id, $wo))
+                    );
+                }
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
         $user = auth()->user();
         $isAdmin = auth()->check() && $user && $user->role === 'admin';
         $showPricesInList = $isAdmin
@@ -118,14 +183,14 @@ class WorkOrderController extends Controller
                 $wo->makeHidden(['total']);
             }
             // Expose click totals for the list column (actual first, else estimated).
-            $wo->setAttribute(
-                'printer_impressions',
-                $wo->printer_impressions !== null ? (int) $wo->printer_impressions : null
-            );
-            $wo->setAttribute(
-                'printer_estimated_impressions',
-                $wo->printer_estimated_impressions !== null ? (int) $wo->printer_estimated_impressions : null
-            );
+            $impressions = $wo->printer_impressions !== null ? (int) $wo->printer_impressions : null;
+            $estimated = $wo->printer_estimated_impressions !== null ? (int) $wo->printer_estimated_impressions : null;
+            // Fallback: WO page_count when no print-job row was stored yet
+            if ($impressions === null && $estimated === null && ! empty($wo->page_count)) {
+                $estimated = (int) $wo->page_count;
+            }
+            $wo->setAttribute('printer_impressions', $impressions);
+            $wo->setAttribute('printer_estimated_impressions', $estimated);
 
             return $wo;
         })->all();

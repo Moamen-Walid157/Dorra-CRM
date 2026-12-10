@@ -209,6 +209,8 @@ export type PendingDfePrintJob = {
   colors: string
   machineId: number
   submitMode: MachinePrintSubmitMode
+  /** PDF page count — used for estimated Indigo clicks (pages × copies) */
+  pages?: number | null
 }
 
 export type WorkOrderView2Props = {
@@ -1036,6 +1038,7 @@ export function WorkOrderView2({
         colors: entry.colors || "1",
         machineId: machineIdNum,
         submitMode: printSubmitMode || "queue",
+        pages: entry.pages,
       }))
       onPendingPrintJobs?.(jobs)
     }

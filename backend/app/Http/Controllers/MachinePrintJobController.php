@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Machine;
 use App\Models\MachinePrintJob;
 use App\Models\WorkOrder;
+use App\Services\HpDfeAuditService;
 use App\Services\HpDfePrintService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -14,8 +15,10 @@ use Throwable;
 
 class MachinePrintJobController extends Controller
 {
-    public function __construct(private readonly HpDfePrintService $printService)
-    {
+    public function __construct(
+        private readonly HpDfePrintService $printService,
+        private readonly HpDfeAuditService $auditService,
+    ) {
     }
 
     /** POST /api/machines/{machine}/print-jobs — send one PDF to Production Pro via JDF hot folder */
@@ -131,6 +134,44 @@ class MachinePrintJobController extends Controller
             'totals' => [
                 'impressions' => (int) $rows->sum(fn ($r) => (int) ($r['impressions'] ?? 0)),
                 'estimated_impressions' => (int) $rows->sum(fn ($r) => (int) ($r['estimated_impressions'] ?? 0)),
+            ],
+        ]);
+    }
+
+    /** POST /api/work-orders/{workOrder}/sync-print-impressions */
+    public function syncWorkOrder(WorkOrder $workOrder): JsonResponse
+    {
+        if (! Schema::hasTable('machine_print_jobs')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'جدول مهام الطباعة غير موجود — نفّذ php artisan migrate',
+            ], 422);
+        }
+
+        $result = $this->auditService->syncWorkOrder($workOrder->id);
+        $rows = MachinePrintJob::query()
+            ->with('machine:id,name')
+            ->where('work_order_id', $workOrder->id)
+            ->orderByDesc('id')
+            ->get()
+            ->map(fn (MachinePrintJob $j) => $this->serializeJob($j))
+            ->values();
+
+        $impressions = $rows->sum(fn ($r) => (int) ($r['impressions'] ?? 0));
+        $estimated = $rows->sum(fn ($r) => (int) ($r['estimated_impressions'] ?? 0));
+
+        return response()->json([
+            'success' => true,
+            'message' => $result['updated'] > 0
+                ? "تم تحديث الكلكات ({$result['updated']} مهمة)"
+                : ($rows->isEmpty()
+                    ? 'لا توجد مهام طباعة مرتبطة بهذا الأمر'
+                    : 'لا تحديث جديد من الـ DFE — إن كانت الطباعة انتهت سيظهر التقديري'),
+            'data' => [
+                'sync' => $result,
+                'print_jobs' => $rows,
+                'printer_impressions' => $impressions > 0 ? (int) $impressions : null,
+                'printer_estimated_impressions' => $estimated > 0 ? (int) $estimated : null,
             ],
         ]);
     }

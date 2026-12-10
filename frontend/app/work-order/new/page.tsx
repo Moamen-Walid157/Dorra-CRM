@@ -983,6 +983,14 @@ export default function NewWorkOrderPage() {
       if (workOrderId && workOrderId > 0) {
         formData.append("work_order_id", String(workOrderId))
       }
+      const pages = job.pages != null && job.pages > 0 ? job.pages : null
+      if (pages != null) {
+        formData.append("pages", String(pages))
+        formData.append(
+          "estimated_impressions",
+          String(pages * Math.max(1, job.copies))
+        )
+      }
       try {
         const printRes = await machineApi.submitPrintJob(job.machineId, formData)
         if (printRes.success) okCount += 1
