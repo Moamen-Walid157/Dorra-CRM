@@ -78,6 +78,11 @@ class WorkOrderController extends Controller
         $query = WorkOrder::select($selectColumns)
             ->with(['client:id,code,name,email,phone,mobile,company,address,commerce_type', 'creator:id,name,email', 'productionSteps']);
 
+        if (Schema::hasTable('machine_print_jobs')) {
+            $query->withSum('printJobs as printer_impressions', 'impressions')
+                ->withSum('printJobs as printer_estimated_impressions', 'estimated_impressions');
+        }
+
         if ($request->has('client_id') && $request->client_id) {
             $query->where('client_id', $request->client_id);
         }
@@ -112,6 +117,16 @@ class WorkOrderController extends Controller
             if (!$showPricesInList) {
                 $wo->makeHidden(['total']);
             }
+            // Expose click totals for the list column (actual first, else estimated).
+            $wo->setAttribute(
+                'printer_impressions',
+                $wo->printer_impressions !== null ? (int) $wo->printer_impressions : null
+            );
+            $wo->setAttribute(
+                'printer_estimated_impressions',
+                $wo->printer_estimated_impressions !== null ? (int) $wo->printer_estimated_impressions : null
+            );
+
             return $wo;
         })->all();
 
@@ -364,15 +379,34 @@ class WorkOrderController extends Controller
 
         $this->queueWorkOrderSubmittedClientEmail($workOrder);
 
+        // Normal path: confirmed WOs start execution immediately (accountant pending is the exception).
+        $executionWarning = null;
+        if ($workOrder->status === 'confirmed') {
+            try {
+                $workOrder = $this->autoStartExecution($workOrder);
+            } catch (\Throwable $e) {
+                report($e);
+                $executionWarning = 'تم حفظ الفاتورة لكن تعذّر بدء التنفيذ تلقائياً: '.$e->getMessage();
+            }
+        }
+
         $message = 'تم حفظ الفاتورة بنجاح';
+        if ($workOrder->status === 'confirmed'
+            && ($workOrder->execution_status ?? 'not_started') !== 'not_started'
+        ) {
+            $message = 'تم حفظ الفاتورة وبدء التنفيذ بنجاح';
+        }
         if ($inventoryWarning !== null) {
             $message = $inventoryWarning;
+        }
+        if ($executionWarning !== null) {
+            $message = $executionWarning;
         }
 
         return response()->json([
             'success' => true,
             'message' => $message,
-            'data' => $this->formatWorkOrder($workOrder),
+            'data' => $this->formatWorkOrder($workOrder->fresh()),
         ], 201);
     }
 
@@ -522,12 +556,28 @@ class WorkOrderController extends Controller
 
         $due = \App\Models\ClientCollectionDue::where('work_order_id', $wo->id)->where('status', 'open')->first();
 
+        // After accountant approval, start production immediately (same as a normal save).
+        $executionWarning = null;
+        try {
+            $wo = $this->autoStartExecution($wo->fresh());
+        } catch (\Throwable $e) {
+            report($e);
+            $executionWarning = 'تم الاعتماد لكن تعذّر بدء التنفيذ تلقائياً: '.$e->getMessage();
+        }
+
+        $message = $due
+            ? 'تم اعتماد أمر الشغل مع تسجيل مستحق تحصيل عاجل بقيمة '.number_format((float) $due->amount, 2, '.', '').' ج.م'
+            : 'تم اعتماد أمر الشغل وبدء التنفيذ';
+        if ($executionWarning !== null) {
+            $message = ($due
+                ? 'تم اعتماد أمر الشغل مع تسجيل مستحق تحصيل عاجل. '
+                : 'تم اعتماد أمر الشغل. ').$executionWarning;
+        }
+
         return response()->json([
             'success' => true,
-            'message' => $due
-                ? 'تم اعتماد أمر الشغل مع تسجيل مستحق تحصيل عاجل بقيمة '.number_format((float) $due->amount, 2, '.', '').' ج.م'
-                : 'تم اعتماد أمر الشغل',
-            'data' => $this->formatWorkOrder($wo),
+            'message' => $message,
+            'data' => $this->formatWorkOrder($wo->fresh()),
             'collection_due' => $due ? [
                 'id' => $due->id,
                 'amount' => (float) $due->amount,
@@ -590,10 +640,18 @@ class WorkOrderController extends Controller
             ], 422);
         }
 
+        $executionWarning = null;
+        try {
+            $workOrder = $this->autoStartExecution($workOrder->fresh());
+        } catch (\Throwable $e) {
+            report($e);
+            $executionWarning = 'تم التأكيد لكن تعذّر بدء التنفيذ تلقائياً: '.$e->getMessage();
+        }
+
         return response()->json([
             'success' => true,
-            'data'    => $this->formatWorkOrder($workOrder->fresh()),
-            'message' => 'تم تنفيذ أمر الشغل بنجاح',
+            'data' => $this->formatWorkOrder($workOrder->fresh()),
+            'message' => $executionWarning ?? 'تم تنفيذ أمر الشغل وبدء الإنتاج بنجاح',
         ]);
     }
 
@@ -805,23 +863,8 @@ class WorkOrderController extends Controller
     public function start(int $id)
     {
         try {
-            DB::transaction(function () use ($id) {
-                $workOrder = WorkOrder::lockForUpdate()->findOrFail($id);
-                if ($workOrder->status !== 'confirmed') {
-                    throw new \RuntimeException('لا يمكن بدء التنفيذ إلا بعد التأكيد');
-                }
-                $status = trim((string) ($workOrder->execution_status ?? ''));
-                if ($status === '') {
-                    $status = 'not_started';
-                }
-                if ($status !== 'not_started') {
-                    throw new \RuntimeException('تم بدء التنفيذ بالفعل');
-                }
-
-                $this->workOrderInventoryService->reservePhysicalSlotsForWorkOrder($workOrder);
-                (new ProductSlotReservationService())->syncReservationMapFromItems($workOrder->fresh());
-                $this->reserveInventoryStandCellsIfNeeded($workOrder);
-            });
+            $workOrder = WorkOrder::findOrFail($id);
+            $workOrder = $this->autoStartExecution($workOrder, true);
         } catch (ValidationException $e) {
             return response()->json([
                 'success' => false,
@@ -840,30 +883,58 @@ class WorkOrderController extends Controller
             ], 422);
         }
 
-        try {
-            $workOrder = $this->workOrderExecutionService->initializeWorkOrderSteps($id);
-        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException) {
-            return response()->json([
-                'success' => false,
-                'message' => 'الفاتورة غير موجودة',
-            ], 404);
-        } catch (\RuntimeException $e) {
-            return response()->json([
-                'success' => false,
-                'message' => $e->getMessage(),
-            ], 422);
-        }
-
-        $workOrder->load('client');
-        if (! empty(trim((string) ($workOrder->client?->email ?? '')))) {
-            Mail::to(trim((string) $workOrder->client->email))->queue(new WorkOrderStartedMail($workOrder));
-        }
-
         return response()->json([
             'success' => true,
             'message' => 'تم بدء التنفيذ بنجاح',
             'data' => $this->formatWorkOrder($workOrder->fresh()),
         ]);
+    }
+
+    /**
+     * Start production for a confirmed work order (reserve slots + init steps).
+     * Idempotent when already started unless $failIfAlreadyStarted is true (manual /start API).
+     */
+    private function autoStartExecution(WorkOrder $workOrder, bool $failIfAlreadyStarted = false): WorkOrder
+    {
+        $workOrder = $workOrder->fresh() ?? $workOrder;
+        if ($workOrder->status !== 'confirmed') {
+            throw new \RuntimeException('لا يمكن بدء التنفيذ إلا بعد التأكيد');
+        }
+
+        $status = trim((string) ($workOrder->execution_status ?? ''));
+        if ($status === '') {
+            $status = 'not_started';
+        }
+        if ($status !== 'not_started') {
+            if ($failIfAlreadyStarted) {
+                throw new \RuntimeException('تم بدء التنفيذ بالفعل');
+            }
+
+            return $workOrder;
+        }
+
+        DB::transaction(function () use ($workOrder) {
+            $locked = WorkOrder::lockForUpdate()->findOrFail($workOrder->id);
+            $lockedStatus = trim((string) ($locked->execution_status ?? ''));
+            if ($lockedStatus === '') {
+                $lockedStatus = 'not_started';
+            }
+            if ($lockedStatus !== 'not_started') {
+                return;
+            }
+
+            $this->workOrderInventoryService->reservePhysicalSlotsForWorkOrder($locked);
+            (new ProductSlotReservationService())->syncReservationMapFromItems($locked->fresh());
+            $this->reserveInventoryStandCellsIfNeeded($locked);
+        });
+
+        $workOrder = $this->workOrderExecutionService->initializeWorkOrderSteps($workOrder->id);
+        $workOrder->load('client');
+        if (! empty(trim((string) ($workOrder->client?->email ?? '')))) {
+            Mail::to(trim((string) $workOrder->client->email))->queue(new WorkOrderStartedMail($workOrder));
+        }
+
+        return $workOrder->fresh() ?? $workOrder;
     }
 
     /**
@@ -1511,11 +1582,15 @@ class WorkOrderController extends Controller
             'stock_lines' => Schema::hasTable('work_order_stock_lines')
                 ? $workOrder->stockLines()->get(['id', 'stock_type', 'stock_id', 'quantity', 'returned_at'])
                 : [],
-            'print_jobs' => Schema::hasTable('machine_print_jobs')
-                ? ($workOrder->relationLoaded('printJobs')
+            'print_jobs' => (static function () use ($workOrder) {
+                if (! Schema::hasTable('machine_print_jobs')) {
+                    return [];
+                }
+                $jobs = $workOrder->relationLoaded('printJobs')
                     ? $workOrder->printJobs
-                    : $workOrder->printJobs()->with('machine:id,name')->get()
-                )->map(fn ($j) => [
+                    : $workOrder->printJobs()->with('machine:id,name')->get();
+
+                return $jobs->map(fn ($j) => [
                     'id' => $j->id,
                     'machine_id' => $j->machine_id,
                     'machine' => $j->machine ? ['id' => $j->machine->id, 'name' => $j->machine->name] : null,
@@ -1531,8 +1606,34 @@ class WorkOrderController extends Controller
                     'sheets' => $j->sheets,
                     'completed_at' => $j->completed_at?->toISOString(),
                     'created_at' => $j->created_at?->toISOString(),
-                ])->values()->all()
-                : [],
+                ])->values()->all();
+            })(),
+            'printer_impressions' => (static function () use ($workOrder) {
+                if (! Schema::hasTable('machine_print_jobs')) {
+                    return null;
+                }
+                $jobs = $workOrder->relationLoaded('printJobs')
+                    ? $workOrder->printJobs
+                    : $workOrder->printJobs()->get();
+                if ($jobs->isEmpty() || ! $jobs->contains(fn ($j) => $j->impressions !== null)) {
+                    return null;
+                }
+
+                return (int) $jobs->sum(fn ($j) => (int) ($j->impressions ?? 0));
+            })(),
+            'printer_estimated_impressions' => (static function () use ($workOrder) {
+                if (! Schema::hasTable('machine_print_jobs')) {
+                    return null;
+                }
+                $jobs = $workOrder->relationLoaded('printJobs')
+                    ? $workOrder->printJobs
+                    : $workOrder->printJobs()->get();
+                if ($jobs->isEmpty()) {
+                    return null;
+                }
+
+                return (int) $jobs->sum(fn ($j) => (int) ($j->estimated_impressions ?? 0));
+            })(),
             'status' => $workOrder->status,
             'price_profile' => $workOrder->price_profile,
             'pending_reason' => $workOrder->pending_reason,

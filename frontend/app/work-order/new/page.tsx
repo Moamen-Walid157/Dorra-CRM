@@ -1221,32 +1221,44 @@ export default function NewWorkOrderPage() {
         setPendingDfeJobs([])
       }
 
-      if (!asDraft && createdStatus !== 'pending' && createdStatus !== 'draft') {
-        try {
-          const execRes = await workOrderApi.startExecution(createdId)
-          if (execRes.success && execRes.data) {
-            const execData = execRes.data
-            if (execData.execution_barcode_start && execData.execution_barcode_done) {
-              await printExecutionBarcodes({
-                invoice_number: execData.invoice_number,
-                barcode_start: execData.execution_barcode_start,
-                barcode_done: execData.execution_barcode_done,
-              })
-            } else if (execData.item_barcodes && execData.item_barcodes.length > 0) {
-              const firstStepBars = execData.item_barcodes.filter(
-                (b) => !b.item_status || b.item_status === 'pending'
-              )
-              if (firstStepBars.length > 0) await printItemBarcodes(firstStepBars)
-            }
-            showAppToast("تم حفظ الفاتورة وبدء التنفيذ بنجاح", "success")
-          } else {
-            showAppToast("تم حفظ الفاتورة — تعذر بدء التنفيذ التلقائي", "warning")
+      // Backend already starts execution on normal confirmed saves.
+      // Print barcodes from create response; only call /start if somehow still not_started.
+      if (!asDraft && createdStatus !== "pending" && createdStatus !== "draft") {
+        let execData = res.data
+        const alreadyStarted =
+          (execData.execution_status ?? "not_started") !== "not_started" ||
+          Boolean(execData.execution_barcode_start)
+        if (!alreadyStarted) {
+          try {
+            const execRes = await workOrderApi.startExecution(createdId)
+            if (execRes.success && execRes.data) execData = execRes.data
+          } catch {
+            /* keep create payload */
           }
-        } catch {
-          showAppToast("تم حفظ الفاتورة — تعذر بدء التنفيذ التلقائي", "warning")
         }
-      } else if (createdStatus === 'pending') {
-        showAppToast("تم حفظ الفاتورة — في انتظار الاعتماد", "success")
+        if (execData.execution_barcode_start && execData.execution_barcode_done) {
+          await printExecutionBarcodes({
+            invoice_number: execData.invoice_number,
+            barcode_start: execData.execution_barcode_start,
+            barcode_done: execData.execution_barcode_done,
+          })
+        } else if (execData.item_barcodes && execData.item_barcodes.length > 0) {
+          const firstStepBars = execData.item_barcodes.filter(
+            (b) => !b.item_status || b.item_status === "pending"
+          )
+          if (firstStepBars.length > 0) await printItemBarcodes(firstStepBars)
+        }
+        const startedOk =
+          (execData.execution_status ?? "not_started") !== "not_started" ||
+          Boolean(execData.execution_barcode_start)
+        showAppToast(
+          startedOk
+            ? res.message || "تم حفظ الفاتورة وبدء التنفيذ بنجاح"
+            : "تم حفظ الفاتورة — تعذر بدء التنفيذ التلقائي",
+          startedOk ? "success" : "warning"
+        )
+      } else if (createdStatus === "pending") {
+        showAppToast("تم حفظ الفاتورة — في انتظار اعتماد المحاسب", "success")
       }
 
       sessionStorage.removeItem(STORAGE_KEY)

@@ -855,6 +855,7 @@ export function WorkOrderInvoiceHistory({ hidePrices = false, hideEdit = false, 
                       )}
                       <th className="py-3 px-3 font-bold text-foreground">الحالة</th>
                       <th className="py-3 px-3 font-bold text-foreground">التنفيذ</th>
+                      <th className="py-3 px-3 font-bold text-foreground whitespace-nowrap">كلكات الطابعة</th>
                       <th className="w-12 py-3 px-2 font-bold text-foreground"> </th>
                     </tr>
                   </thead>
@@ -953,6 +954,20 @@ export function WorkOrderInvoiceHistory({ hidePrices = false, hideEdit = false, 
                               >
                                 {productionStatusLabel[exec] ?? "لم يبدأ"}
                               </span>
+                            </td>
+                            <td className="py-2 px-3 align-middle tabular-nums text-foreground">
+                              {order.printer_impressions != null
+                                ? order.printer_impressions
+                                : order.printer_estimated_impressions != null
+                                  ? (
+                                      <span
+                                        className="text-muted-foreground"
+                                        title="تقديري حتى اكتمال الطباعة"
+                                      >
+                                        ~{order.printer_estimated_impressions}
+                                      </span>
+                                    )
+                                  : "—"}
                             </td>
                             <td className="py-2 px-1 align-middle" onClick={(e) => e.stopPropagation()}>
                               <DropdownMenu dir="rtl">

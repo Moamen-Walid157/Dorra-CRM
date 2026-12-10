@@ -772,6 +772,10 @@ export interface WorkOrder {
   page_count?: number | null
   /** HP Indigo / Production Pro jobs linked to this WO (impressions = clicks) */
   print_jobs?: WorkOrderPrintJob[]
+  /** Sum of actual press clicks for list/detail (null until DFE reports) */
+  printer_impressions?: number | null
+  /** Sum of estimated impressions from submit */
+  printer_estimated_impressions?: number | null
   created_at: string
   updated_at: string
   work_order_items?: WorkOrderItem[]
