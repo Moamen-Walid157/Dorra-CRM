@@ -11,6 +11,7 @@ import { AdvancedDataTable } from "./advanced-data-table"
 import { ClientFinancePanel, JobProfitPanel } from "./finance/finance-panels"
 import { DeleteDialog } from "./delete-dialog"
 import { Select } from "@/components/ui/select"
+import { SectionLoader } from "@/components/ui/section-loader"
 import {
   Client,
   clientApi,
@@ -702,7 +703,7 @@ export function ClientDataManager({ onGoToClientInventory, hidePrices = false }:
     return (
       <div className="space-y-6">
         <h2 className="text-2xl font-bold text-slate-900">بيانات العملاء</h2>
-        <p className="text-slate-600">جاري التحميل...</p>
+        <SectionLoader variant="compact" className="py-8" />
       </div>
     )
   }

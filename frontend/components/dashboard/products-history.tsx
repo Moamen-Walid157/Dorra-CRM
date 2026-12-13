@@ -5,6 +5,7 @@ import { AdvancedDataTable } from "./advanced-data-table"
 import { productApi, Product } from "@/lib/api"
 import type { ProductionStepOrderEntry } from "@/lib/production-steps-order"
 import { formatProductionStepsOrderDisplay } from "@/lib/production-steps-order"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 interface ProductDisplay {
   id: string | number
@@ -106,7 +107,7 @@ export function ProductsHistory({
       <div className="space-y-5">
         {headerBlock}
         <div className="flex items-center justify-center rounded-lg border border-dashed border-border bg-muted/20 py-14">
-          <p className="text-sm text-muted-foreground">جاري التحميل…</p>
+          <SectionLoader variant="compact" className="py-6" />
         </div>
       </div>
     )

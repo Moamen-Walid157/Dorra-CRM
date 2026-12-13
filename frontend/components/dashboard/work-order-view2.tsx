@@ -33,6 +33,8 @@ import {
 import type { ProductMaterialFullItem } from "@/hooks/use-work-order-form-options"
 import {
   machineApi,
+  type BindingPricingItem,
+  type CoverSizePricingItem,
   type Machine,
   type MachinePrintSubmitMode,
   type SlovanPricingItem,
@@ -67,8 +69,13 @@ type View2FieldKey =
   | "sizeId"
   | "colors"
   | "slovanValue"
+  | "bindingValue"
+  | "packagingCoverTypeId"
+  | "packagingSizeId"
   | "printMachineId"
   | "slovanMachineId"
+  | "bindingMachineId"
+  | "packagingMachineId"
 
 type View2FieldErrors = Partial<Record<View2FieldKey, string>>
 
@@ -85,6 +92,12 @@ type View2FileEntry = {
   slovanEnabled: boolean
   slovanValue: string
   slovanFaces: PdfFaces
+  bindingEnabled: boolean
+  /** Binding pricing row id */
+  bindingValue: string
+  packagingEnabled: boolean
+  packagingCoverTypeId: string
+  packagingSizeId: string
   /** Fields were suggested from the PDF filename — employee must still verify. */
   fromFilename?: boolean
   filenameHint?: string | null
@@ -99,6 +112,11 @@ type View2GeneralSpecs = {
   slovanEnabled: boolean
   slovanValue: string
   slovanFaces: PdfFaces
+  bindingEnabled: boolean
+  bindingValue: string
+  packagingEnabled: boolean
+  packagingCoverTypeId: string
+  packagingSizeId: string
 }
 
 const EMPTY_GENERAL_SPECS: View2GeneralSpecs = {
@@ -109,7 +127,14 @@ const EMPTY_GENERAL_SPECS: View2GeneralSpecs = {
   slovanEnabled: false,
   slovanValue: "0",
   slovanFaces: "1",
+  bindingEnabled: false,
+  bindingValue: "0",
+  packagingEnabled: false,
+  packagingCoverTypeId: "0",
+  packagingSizeId: "",
 }
+
+type SharedMachineField = "printMachineId" | "slovanMachineId" | "bindingMachineId" | "packagingMachineId"
 
 const FIELD_ERROR_CLASS =
   "!border-red-500 !ring-2 !ring-red-400/70 !bg-red-50 shadow-[0_0_0_1px_rgba(239,68,68,0.35)]"
@@ -247,6 +272,10 @@ export function WorkOrderView2({
     sizes: sizeOptions,
     materials: materialOptions,
     slovanPricing,
+    bindingPricing,
+    bindingTypes,
+    coverSizePricing,
+    coverMaterials,
     loading: optionsLoading,
   } = useWorkOrderFormOptions(true, priceListOverrides ?? undefined)
 
@@ -261,8 +290,10 @@ export function WorkOrderView2({
   const [machinesLoading, setMachinesLoading] = useState(true)
   const [printMachineId, setPrintMachineId] = useState("")
   const [slovanMachineId, setSlovanMachineId] = useState("")
+  const [bindingMachineId, setBindingMachineId] = useState("")
+  const [packagingMachineId, setPackagingMachineId] = useState("")
   const [sharedFieldErrors, setSharedFieldErrors] = useState<
-    Partial<Record<"printMachineId" | "slovanMachineId", string>>
+    Partial<Record<SharedMachineField, string>>
   >({})
   /** Always queue (Active) — auto-submitted after work-order save */
   const printSubmitMode: MachinePrintSubmitMode = "queue"
@@ -396,6 +427,14 @@ export function WorkOrderView2({
     () => entries.some((e) => e.slovanEnabled) || generalSpecs.slovanEnabled,
     [entries, generalSpecs.slovanEnabled]
   )
+  const anyBindingEnabled = useMemo(
+    () => entries.some((e) => e.bindingEnabled) || generalSpecs.bindingEnabled,
+    [entries, generalSpecs.bindingEnabled]
+  )
+  const anyPackagingEnabled = useMemo(
+    () => entries.some((e) => e.packagingEnabled) || generalSpecs.packagingEnabled,
+    [entries, generalSpecs.packagingEnabled]
+  )
 
   const materialOptionsList = useMemo(() => {
     const none = { value: "0", label: "— اختر الخامة —" }
@@ -445,6 +484,37 @@ export function WorkOrderView2({
       .filter((o) => !o.label.includes("البشر") && !o.label.includes("القص"))
     return [none, ...fromPricing]
   }, [slovanPricing])
+
+  const bindingOptionsList = useMemo(() => {
+    const none = { value: "0", label: "— اختر نوع التجليد —" }
+    const fromRecord = (bindingPricing as BindingPricingItem[]).map((row) => {
+      const typeLabel =
+        row.typeLabel ?? bindingTypes.find((o) => o.value === row.typeId)?.label ?? row.typeId
+      const sizeLabel = row.sizeLabel ?? row.sizeId ?? ""
+      return { value: String(row.id), label: `${typeLabel} - ${sizeLabel}` }
+    })
+    return [none, ...fromRecord]
+  }, [bindingPricing, bindingTypes])
+
+  const packagingCoverOptionsList = useMemo(() => {
+    const none = { value: "0", label: "— اختر نوع التغليف —" }
+    const opts = (coverMaterials ?? []).filter((o) => o.value && o.value !== "0")
+    return [none, ...opts]
+  }, [coverMaterials])
+
+  const packagingSizeOptionsList = useMemo(() => {
+    const none = { value: "", label: "— اختر مقاس التغليف —" }
+    const seen = new Set<string>()
+    const opts = ((coverSizePricing ?? []) as CoverSizePricingItem[])
+      .filter((r) => {
+        const key = String(r.sizeId ?? "")
+        if (!key || seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      .map((r) => ({ value: String(r.sizeId), label: String(r.sizeLabel ?? r.sizeId) }))
+    return [none, ...opts]
+  }, [coverSizePricing])
 
   const materialById = useMemo(() => {
     const map = new Map<string, ProductMaterialFullItem>()
@@ -540,17 +610,62 @@ export function WorkOrderView2({
         slovanTotal = entry.slovanFaces === "2" ? oneFace * 2 : oneFace
       }
 
+      let bindingTotal = 0
+      let bindingUnit = 0
+      let bindingLabel = "—"
+      if (entry.bindingEnabled && entry.bindingValue && entry.bindingValue !== "0" && entry.quantity > 0) {
+        const rows = (bindingPricing as BindingPricingItem[]).filter(
+          (p) => String(p.id) === String(entry.bindingValue)
+        )
+        const row = rows[0]
+        bindingLabel = row
+          ? `${row.typeLabel ?? row.typeId} - ${row.sizeLabel ?? row.sizeId}`
+          : bindingOptionsList.find((o) => o.value === entry.bindingValue)?.label ?? entry.bindingValue
+        bindingUnit = rows.length ? findPriceInRange(rows, entry.quantity) : 0
+        bindingTotal = bindingUnit * entry.quantity
+      }
+
+      let packagingTotal = 0
+      let packagingUnit = 0
+      let packagingLabel = "—"
+      if (
+        entry.packagingEnabled &&
+        entry.packagingCoverTypeId &&
+        entry.packagingCoverTypeId !== "0" &&
+        entry.packagingSizeId &&
+        entry.quantity > 0
+      ) {
+        const coverLabel =
+          packagingCoverOptionsList.find((o) => o.value === entry.packagingCoverTypeId)?.label ??
+          entry.packagingCoverTypeId
+        const sizeOpt =
+          packagingSizeOptionsList.find((o) => o.value === entry.packagingSizeId)?.label ??
+          entry.packagingSizeId
+        packagingLabel = `${coverLabel} - ${sizeOpt}`
+        const rows = ((coverSizePricing ?? []) as CoverSizePricingItem[]).filter(
+          (r) => String(r.sizeId) === String(entry.packagingSizeId)
+        )
+        packagingUnit = rows.length ? findPriceInRange(rows, entry.quantity) : 0
+        packagingTotal = packagingUnit * entry.quantity
+      }
+
       return {
         sheets,
         printUnit,
         printTotal,
         slovanUnit,
         slovanTotal,
-        lineTotal: printTotal + slovanTotal,
+        bindingUnit,
+        bindingTotal,
+        packagingUnit,
+        packagingTotal,
+        lineTotal: printTotal + slovanTotal + bindingTotal + packagingTotal,
         materialLabel,
         sizeLabel,
         colorLabel,
         slovanLabel,
+        bindingLabel,
+        packagingLabel,
       }
     },
     [
@@ -561,6 +676,11 @@ export function WorkOrderView2({
       materialPricing,
       colorOptionsFor,
       slovanPricing,
+      bindingPricing,
+      bindingOptionsList,
+      coverSizePricing,
+      packagingCoverOptionsList,
+      packagingSizeOptionsList,
     ]
   )
 
@@ -599,12 +719,22 @@ export function WorkOrderView2({
         key === "materialId" ||
         key === "sizeId" ||
         key === "colors" ||
-        key === "slovanValue"
+        key === "slovanValue" ||
+        key === "bindingValue" ||
+        key === "packagingCoverTypeId" ||
+        key === "packagingSizeId"
       ) {
-        clearFieldError(id, key)
+        clearFieldError(id, key as View2FieldKey)
       }
       if (key === "slovanEnabled" && patch.slovanEnabled === false) {
         clearFieldError(id, "slovanValue")
+      }
+      if (key === "bindingEnabled" && patch.bindingEnabled === false) {
+        clearFieldError(id, "bindingValue")
+      }
+      if (key === "packagingEnabled" && patch.packagingEnabled === false) {
+        clearFieldError(id, "packagingCoverTypeId")
+        clearFieldError(id, "packagingSizeId")
       }
       if (key === "materialId") {
         clearFieldError(id, "sizeId")
@@ -628,6 +758,13 @@ export function WorkOrderView2({
           next.slovanValue = "0"
           next.slovanFaces = "1"
         }
+        if (patch.bindingEnabled === false) {
+          next.bindingValue = "0"
+        }
+        if (patch.packagingEnabled === false) {
+          next.packagingCoverTypeId = "0"
+          next.packagingSizeId = ""
+        }
         return next
       })
     )
@@ -646,6 +783,13 @@ export function WorkOrderView2({
       if (patch.slovanEnabled === false) {
         next.slovanValue = "0"
         next.slovanFaces = "1"
+      }
+      if (patch.bindingEnabled === false) {
+        next.bindingValue = "0"
+      }
+      if (patch.packagingEnabled === false) {
+        next.packagingCoverTypeId = "0"
+        next.packagingSizeId = ""
       }
       return next
     })
@@ -678,6 +822,9 @@ export function WorkOrderView2({
         delete cleaned.sizeId
         delete cleaned.colors
         delete cleaned.slovanValue
+        delete cleaned.bindingValue
+        delete cleaned.packagingCoverTypeId
+        delete cleaned.packagingSizeId
         if (Object.keys(cleaned).length === 0) delete next[entry.id]
         else next[entry.id] = cleaned
       }
@@ -695,6 +842,11 @@ export function WorkOrderView2({
         slovanEnabled: specs.slovanEnabled,
         slovanValue: specs.slovanEnabled ? specs.slovanValue : "0",
         slovanFaces: specs.slovanEnabled ? specs.slovanFaces : "1",
+        bindingEnabled: specs.bindingEnabled,
+        bindingValue: specs.bindingEnabled ? specs.bindingValue : "0",
+        packagingEnabled: specs.packagingEnabled,
+        packagingCoverTypeId: specs.packagingEnabled ? specs.packagingCoverTypeId : "0",
+        packagingSizeId: specs.packagingEnabled ? specs.packagingSizeId : "",
       }))
     )
   }
@@ -702,10 +854,10 @@ export function WorkOrderView2({
   const validateFileEntries = useCallback((): {
     ok: boolean
     errors: Record<string, View2FieldErrors>
-    shared: Partial<Record<"printMachineId" | "slovanMachineId", string>>
+    shared: Partial<Record<SharedMachineField, string>>
     firstEntryId: string | null
     firstField: View2FieldKey | null
-    sharedFirst: "printMachineId" | "slovanMachineId" | null
+    sharedFirst: SharedMachineField | null
     message: string | null
   } => {
     if (entries.length === 0) {
@@ -732,12 +884,12 @@ export function WorkOrderView2({
     }
 
     const errors: Record<string, View2FieldErrors> = {}
-    const shared: Partial<Record<"printMachineId" | "slovanMachineId", string>> = {}
+    const shared: Partial<Record<SharedMachineField, string>> = {}
     let firstEntryId: string | null = null
     let firstField: View2FieldKey | null = null
-    let sharedFirst: "printMachineId" | "slovanMachineId" | null = null
+    let sharedFirst: SharedMachineField | null = null
 
-    const markShared = (field: "printMachineId" | "slovanMachineId", message: string) => {
+    const markShared = (field: SharedMachineField, message: string) => {
       shared[field] = message
       if (!sharedFirst) sharedFirst = field
     }
@@ -757,6 +909,12 @@ export function WorkOrderView2({
     if (entries.some((e) => e.slovanEnabled) && !slovanMachineId) {
       markShared("slovanMachineId", "اختر ماكينة السلوفان — مطلوبة للتتبع")
     }
+    if (entries.some((e) => e.bindingEnabled) && !bindingMachineId) {
+      markShared("bindingMachineId", "اختر ماكينة التجليد — مطلوبة للتتبع")
+    }
+    if (entries.some((e) => e.packagingEnabled) && !packagingMachineId) {
+      markShared("packagingMachineId", "اختر ماكينة التغليف — مطلوبة للتتبع")
+    }
 
     for (const entry of entries) {
       if (!entry.quantity || entry.quantity < 1) {
@@ -774,6 +932,17 @@ export function WorkOrderView2({
       }
       if (entry.slovanEnabled && (!entry.slovanValue || entry.slovanValue === "0")) {
         mark(entry.id, "slovanValue", "اختر نوع السلوفان")
+      }
+      if (entry.bindingEnabled && (!entry.bindingValue || entry.bindingValue === "0")) {
+        mark(entry.id, "bindingValue", "اختر نوع التجليد")
+      }
+      if (entry.packagingEnabled) {
+        if (!entry.packagingCoverTypeId || entry.packagingCoverTypeId === "0") {
+          mark(entry.id, "packagingCoverTypeId", "اختر نوع التغليف")
+        }
+        if (!entry.packagingSizeId) {
+          mark(entry.id, "packagingSizeId", "اختر مقاس التغليف")
+        }
       }
     }
 
@@ -798,7 +967,7 @@ export function WorkOrderView2({
       sharedFirst: null,
       message: null,
     }
-  }, [entries, colorOptionsFor, printMachineId, slovanMachineId])
+  }, [entries, colorOptionsFor, printMachineId, slovanMachineId, bindingMachineId, packagingMachineId])
 
   const removeEntry = (id: string) => {
     const url = previewUrlsRef.current.get(id)
@@ -869,6 +1038,11 @@ export function WorkOrderView2({
         slovanEnabled: false,
         slovanValue: "0",
         slovanFaces: "1" as PdfFaces,
+        bindingEnabled: false,
+        bindingValue: "0",
+        packagingEnabled: false,
+        packagingCoverTypeId: "0",
+        packagingSizeId: "",
         fromFilename: hint.hasHints,
         filenameHint: formatWorkOrderPdfFilenameHint(hint),
       }
@@ -899,14 +1073,27 @@ export function WorkOrderView2({
     if (entries.length === 0) return null
     if (entries.some((e) => e.pages == null)) return null
     const incomplete = entries.find(
-      (e) => !e.materialId || e.materialId === "0" || !e.sizeId || (e.slovanEnabled && (!e.slovanValue || e.slovanValue === "0"))
+      (e) =>
+        !e.materialId ||
+        e.materialId === "0" ||
+        !e.sizeId ||
+        (e.slovanEnabled && (!e.slovanValue || e.slovanValue === "0")) ||
+        (e.bindingEnabled && (!e.bindingValue || e.bindingValue === "0")) ||
+        (e.packagingEnabled &&
+          (!e.packagingCoverTypeId ||
+            e.packagingCoverTypeId === "0" ||
+            !e.packagingSizeId))
     )
     if (incomplete) return null
     if (!printMachineId) return null
     if (entries.some((e) => e.slovanEnabled) && !slovanMachineId) return null
+    if (entries.some((e) => e.bindingEnabled) && !bindingMachineId) return null
+    if (entries.some((e) => e.packagingEnabled) && !packagingMachineId) return null
 
     const printMachine = machineById.get(printMachineId)
     const slovanMachine = machineById.get(slovanMachineId)
+    const bindingMachine = machineById.get(bindingMachineId)
+    const packagingMachine = machineById.get(packagingMachineId)
 
     const printParts = pricedLines.map(({ entry, price }) => {
       const lines: { label: string; value: string }[] = [
@@ -961,6 +1148,60 @@ export function WorkOrderView2({
         }
       })
 
+    const bindingParts = pricedLines
+      .filter(({ entry, price }) => entry.bindingEnabled && price.bindingTotal > 0)
+      .map(({ entry, price }) => {
+        const lines: { label: string; value: string }[] = [
+          { label: "الملف", value: entry.file.name },
+          { label: "نوع التجليد", value: price.bindingLabel },
+          { label: "عدد النسخ", value: String(entry.quantity) },
+          {
+            label: "سعر التجليد (حسب الكمية)",
+            value: `${price.bindingUnit.toFixed(2)} ج.م/نسخ`,
+          },
+          { label: "ماكينة التجليد", value: bindingMachine?.name ?? bindingMachineId },
+          { label: "machine_id", value: bindingMachineId },
+        ]
+        if (bindingMachine?.printer_group_id != null) {
+          lines.push({ label: "printer_group_id", value: String(bindingMachine.printer_group_id) })
+        }
+        return {
+          label: `تجليد — ${entry.file.name}`,
+          descriptionLines: lines,
+          quantity: entry.quantity,
+          unitPrice: entry.quantity > 0 ? price.bindingTotal / entry.quantity : price.bindingTotal,
+          total: price.bindingTotal,
+        }
+      })
+
+    const packagingParts = pricedLines
+      .filter(({ entry, price }) => entry.packagingEnabled && price.packagingTotal > 0)
+      .map(({ entry, price }) => {
+        const lines: { label: string; value: string }[] = [
+          { label: "الملف", value: entry.file.name },
+          { label: "نوع التغليف", value: price.packagingLabel },
+          { label: "مقاس التغليف", value: entry.packagingSizeId },
+          { label: "عدد النسخ", value: String(entry.quantity) },
+          {
+            label: "سعر التغليف (حسب الكمية)",
+            value: `${price.packagingUnit.toFixed(2)} ج.م/نسخ`,
+          },
+          { label: "ماكينة التغليف", value: packagingMachine?.name ?? packagingMachineId },
+          { label: "machine_id", value: packagingMachineId },
+        ]
+        if (packagingMachine?.printer_group_id != null) {
+          lines.push({ label: "printer_group_id", value: String(packagingMachine.printer_group_id) })
+        }
+        return {
+          label: `تغليف — ${entry.file.name}`,
+          descriptionLines: lines,
+          quantity: entry.quantity,
+          unitPrice:
+            entry.quantity > 0 ? price.packagingTotal / entry.quantity : price.packagingTotal,
+          total: price.packagingTotal,
+        }
+      })
+
     const sections: PreProductionSection[] = []
     const machineBySectionIndex: Record<number, number> = {}
     if (printParts.length > 0) {
@@ -970,6 +1211,14 @@ export function WorkOrderView2({
     if (slovanParts.length > 0) {
       machineBySectionIndex[sections.length] = Number(slovanMachineId)
       sections.push({ sectionTitle: "السلوفان", parts: slovanParts })
+    }
+    if (bindingParts.length > 0) {
+      machineBySectionIndex[sections.length] = Number(bindingMachineId)
+      sections.push({ sectionTitle: "التجليد", parts: bindingParts })
+    }
+    if (packagingParts.length > 0) {
+      machineBySectionIndex[sections.length] = Number(packagingMachineId)
+      sections.push({ sectionTitle: "التغليف", parts: packagingParts })
     }
     return sections.length > 0 ? { sections, machineBySectionIndex } : null
   }
@@ -1006,7 +1255,9 @@ export function WorkOrderView2({
 
     const built = buildFilesSections()
     if (!built) {
-      setLoadError("أكمل الخامة والمقاس والماكينات (والسلوفان إن وُجد) لكل ملف قبل الإضافة")
+      setLoadError(
+        "أكمل الخامة والمقاس والماكينات (وسلوفان/تجليد/تغليف إن وُجدت) لكل ملف قبل الإضافة"
+      )
       return
     }
     if (!hidePrices && filesSum <= 0) {
@@ -1158,7 +1409,10 @@ export function WorkOrderView2({
                 ref={machinesBarRef}
                 className={cn(
                   "grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border p-3",
-                  sharedFieldErrors.printMachineId || sharedFieldErrors.slovanMachineId
+                  sharedFieldErrors.printMachineId ||
+                    sharedFieldErrors.slovanMachineId ||
+                    sharedFieldErrors.bindingMachineId ||
+                    sharedFieldErrors.packagingMachineId
                     ? "border-red-400 bg-red-50/50 ring-2 ring-red-300/50"
                     : "border-border bg-muted/30"
                 )}
@@ -1233,6 +1487,82 @@ export function WorkOrderView2({
                     <p className="text-[10px] text-red-600">{sharedFieldErrors.slovanMachineId}</p>
                   )}
                 </div>
+                <div className="space-y-1">
+                  <Label
+                    className={cn(
+                      "text-[11px]",
+                      sharedFieldErrors.bindingMachineId
+                        ? "text-red-600 font-semibold"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    ماكينة التجليد {anyBindingEnabled ? "(مطلوبة)" : "(عند تفعيل التجليد)"}
+                  </Label>
+                  <SearchableSelect
+                    options={[{ value: "", label: "— اختر الماكينة —" }, ...machineOptions]}
+                    value={bindingMachineId}
+                    onValueChange={(v) => {
+                      setBindingMachineId(v)
+                      setSharedFieldErrors((prev) => {
+                        if (!prev.bindingMachineId) return prev
+                        const next = { ...prev }
+                        delete next.bindingMachineId
+                        return next
+                      })
+                    }}
+                    disabled={machinesLoading || !anyBindingEnabled}
+                    placeholder={
+                      !anyBindingEnabled
+                        ? "فعّل التجليد على ملف أولاً"
+                        : machinesLoading
+                          ? "جاري التحميل..."
+                          : "— اختر الماكينة —"
+                    }
+                    searchPlaceholder="بحث عن ماكينة..."
+                    className={cn(sharedFieldErrors.bindingMachineId && FIELD_ERROR_CLASS)}
+                  />
+                  {sharedFieldErrors.bindingMachineId && (
+                    <p className="text-[10px] text-red-600">{sharedFieldErrors.bindingMachineId}</p>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <Label
+                    className={cn(
+                      "text-[11px]",
+                      sharedFieldErrors.packagingMachineId
+                        ? "text-red-600 font-semibold"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    ماكينة التغليف {anyPackagingEnabled ? "(مطلوبة)" : "(عند تفعيل التغليف)"}
+                  </Label>
+                  <SearchableSelect
+                    options={[{ value: "", label: "— اختر الماكينة —" }, ...machineOptions]}
+                    value={packagingMachineId}
+                    onValueChange={(v) => {
+                      setPackagingMachineId(v)
+                      setSharedFieldErrors((prev) => {
+                        if (!prev.packagingMachineId) return prev
+                        const next = { ...prev }
+                        delete next.packagingMachineId
+                        return next
+                      })
+                    }}
+                    disabled={machinesLoading || !anyPackagingEnabled}
+                    placeholder={
+                      !anyPackagingEnabled
+                        ? "فعّل التغليف على ملف أولاً"
+                        : machinesLoading
+                          ? "جاري التحميل..."
+                          : "— اختر الماكينة —"
+                    }
+                    searchPlaceholder="بحث عن ماكينة..."
+                    className={cn(sharedFieldErrors.packagingMachineId && FIELD_ERROR_CLASS)}
+                  />
+                  {sharedFieldErrors.packagingMachineId && (
+                    <p className="text-[10px] text-red-600">{sharedFieldErrors.packagingMachineId}</p>
+                  )}
+                </div>
               </div>
 
               {/* General specs → apply to all files (except quantity) */}
@@ -1256,36 +1586,7 @@ export function WorkOrderView2({
                   </Button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <label className="flex items-center gap-1.5 text-xs cursor-pointer">
-                    <Checkbox
-                      checked={generalSpecs.faces !== "2"}
-                      onCheckedChange={(checked) => {
-                        if (checked) updateGeneralSpecs({ faces: "1" })
-                      }}
-                    />
-                    وجه واحد
-                  </label>
-                  <label
-                    className={cn(
-                      "flex items-center gap-1.5 text-xs",
-                      generalFaceOptions.some((f) => f.value === "2")
-                        ? "cursor-pointer"
-                        : "text-muted-foreground"
-                    )}
-                  >
-                    <Checkbox
-                      checked={generalSpecs.faces === "2"}
-                      disabled={!generalFaceOptions.some((f) => f.value === "2")}
-                      onCheckedChange={(checked) => {
-                        if (checked) updateGeneralSpecs({ faces: "2" })
-                      }}
-                    />
-                    وجهين
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                   <div className="space-y-1">
                     <Label className="text-[11px] text-muted-foreground">خامة الطباعة</Label>
                     <SearchableSelect
@@ -1323,48 +1624,133 @@ export function WorkOrderView2({
                       searchPlaceholder="بحث..."
                     />
                   </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] text-muted-foreground">عدد الأوجه (للطابعة)</Label>
+                    <SearchableSelect
+                      options={generalFaceOptions.length > 0 ? generalFaceOptions : PRINT_FACES}
+                      value={generalSpecs.faces}
+                      onValueChange={(v) => updateGeneralSpecs({ faces: v as PdfFaces })}
+                      disabled={optionsLoading || generalSpecs.materialId === "0"}
+                      placeholder="وجه واحد"
+                      searchPlaceholder="بحث..."
+                    />
+                  </div>
                 </div>
 
-                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
-                  <label className="flex items-center gap-2 text-sm cursor-pointer">
-                    <Checkbox
-                      checked={generalSpecs.slovanEnabled}
-                      onCheckedChange={(v) =>
-                        updateGeneralSpecs({
-                          slovanEnabled: !!v,
-                          slovanValue: v ? generalSpecs.slovanValue : "0",
-                        })
-                      }
-                    />
-                    سلوفان
-                  </label>
-                  {generalSpecs.slovanEnabled && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="space-y-2">
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+                    <label className="flex items-center gap-2 text-sm cursor-pointer">
+                      <Checkbox
+                        checked={generalSpecs.slovanEnabled}
+                        onCheckedChange={(v) =>
+                          updateGeneralSpecs({
+                            slovanEnabled: !!v,
+                            slovanValue: v ? generalSpecs.slovanValue : "0",
+                          })
+                        }
+                      />
+                      سلوفان
+                    </label>
+                    {generalSpecs.slovanEnabled && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <Label className="text-[11px] text-muted-foreground">نوع السلوفان</Label>
+                          <SearchableSelect
+                            options={slovanOptionsList}
+                            value={generalSpecs.slovanValue}
+                            onValueChange={(v) => updateGeneralSpecs({ slovanValue: v })}
+                            disabled={optionsLoading}
+                            placeholder="— اختر نوع السلوفان —"
+                            searchPlaceholder="بحث..."
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px] text-muted-foreground">أوجه السلوفان</Label>
+                          <SearchableSelect
+                            options={PRINT_FACES}
+                            value={generalSpecs.slovanFaces}
+                            onValueChange={(v) =>
+                              updateGeneralSpecs({ slovanFaces: v as PdfFaces })
+                            }
+                            placeholder="وجه واحد"
+                            searchPlaceholder="بحث..."
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-sky-200 bg-sky-50/60 p-3 space-y-2">
+                    <label className="flex items-center gap-2 text-sm cursor-pointer">
+                      <Checkbox
+                        checked={generalSpecs.bindingEnabled}
+                        onCheckedChange={(v) =>
+                          updateGeneralSpecs({
+                            bindingEnabled: !!v,
+                            bindingValue: v ? generalSpecs.bindingValue : "0",
+                          })
+                        }
+                      />
+                      التجليد
+                    </label>
+                    {generalSpecs.bindingEnabled && (
                       <div className="space-y-1">
-                        <Label className="text-[11px] text-muted-foreground">نوع السلوفان</Label>
+                        <Label className="text-[11px] text-muted-foreground">نوع التجليد</Label>
                         <SearchableSelect
-                          options={slovanOptionsList}
-                          value={generalSpecs.slovanValue}
-                          onValueChange={(v) => updateGeneralSpecs({ slovanValue: v })}
+                          options={bindingOptionsList}
+                          value={generalSpecs.bindingValue}
+                          onValueChange={(v) => updateGeneralSpecs({ bindingValue: v })}
                           disabled={optionsLoading}
-                          placeholder="— اختر نوع السلوفان —"
+                          placeholder="— اختر نوع التجليد —"
                           searchPlaceholder="بحث..."
                         />
                       </div>
-                      <div className="space-y-1">
-                        <Label className="text-[11px] text-muted-foreground">أوجه السلوفان</Label>
-                        <SearchableSelect
-                          options={PRINT_FACES}
-                          value={generalSpecs.slovanFaces}
-                          onValueChange={(v) =>
-                            updateGeneralSpecs({ slovanFaces: v as PdfFaces })
-                          }
-                          placeholder="وجه واحد"
-                          searchPlaceholder="بحث..."
-                        />
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 space-y-2">
+                    <label className="flex items-center gap-2 text-sm cursor-pointer">
+                      <Checkbox
+                        checked={generalSpecs.packagingEnabled}
+                        onCheckedChange={(v) =>
+                          updateGeneralSpecs({
+                            packagingEnabled: !!v,
+                            packagingCoverTypeId: v ? generalSpecs.packagingCoverTypeId : "0",
+                            packagingSizeId: v ? generalSpecs.packagingSizeId : "",
+                          })
+                        }
+                      />
+                      التغليف
+                    </label>
+                    {generalSpecs.packagingEnabled && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <Label className="text-[11px] text-muted-foreground">نوع التغليف</Label>
+                          <SearchableSelect
+                            options={packagingCoverOptionsList}
+                            value={generalSpecs.packagingCoverTypeId}
+                            onValueChange={(v) =>
+                              updateGeneralSpecs({ packagingCoverTypeId: v })
+                            }
+                            disabled={optionsLoading}
+                            placeholder="— اختر نوع التغليف —"
+                            searchPlaceholder="بحث..."
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px] text-muted-foreground">مقاس التغليف</Label>
+                          <SearchableSelect
+                            options={packagingSizeOptionsList}
+                            value={generalSpecs.packagingSizeId}
+                            onValueChange={(v) => updateGeneralSpecs({ packagingSizeId: v })}
+                            disabled={optionsLoading}
+                            placeholder="— اختر المقاس —"
+                            searchPlaceholder="بحث..."
+                          />
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1467,35 +1853,6 @@ export function WorkOrderView2({
                               </p>
                             )}
 
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                              <label className="flex items-center gap-1.5 text-xs cursor-pointer">
-                                <Checkbox
-                                  checked={entry.faces !== "2"}
-                                  onCheckedChange={(checked) => {
-                                    if (checked) updateEntry(entry.id, { faces: "1" })
-                                  }}
-                                />
-                                وجه واحد
-                              </label>
-                              <label
-                                className={cn(
-                                  "flex items-center gap-1.5 text-xs",
-                                  facesOpts.some((f) => f.value === "2")
-                                    ? "cursor-pointer"
-                                    : "text-muted-foreground"
-                                )}
-                              >
-                                <Checkbox
-                                  checked={entry.faces === "2"}
-                                  disabled={!facesOpts.some((f) => f.value === "2")}
-                                  onCheckedChange={(checked) => {
-                                    if (checked) updateEntry(entry.id, { faces: "2" })
-                                  }}
-                                />
-                                وجهين
-                              </label>
-                            </div>
-
                             <div className="grid grid-cols-3 gap-2 items-end">
                               <div className="space-y-1 min-w-0">
                                 <span className="block text-[11px] text-muted-foreground">عدد الصفحات</span>
@@ -1550,7 +1907,7 @@ export function WorkOrderView2({
                               </div>
                             </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                               <div
                                 className="space-y-1"
                                 ref={(node) => setFieldNodeRef(entry.id, "materialId", node)}
@@ -1626,71 +1983,242 @@ export function WorkOrderView2({
                                   <p className="text-[10px] text-red-600">{errs.colors}</p>
                                 )}
                               </div>
+                              <div className="space-y-1">
+                                <Label className="text-[11px] text-muted-foreground">
+                                  عدد الأوجه (للطابعة)
+                                </Label>
+                                <SearchableSelect
+                                  options={facesOpts.length > 0 ? facesOpts : PRINT_FACES}
+                                  value={entry.faces}
+                                  onValueChange={(v) =>
+                                    updateEntry(entry.id, { faces: v as PdfFaces })
+                                  }
+                                  disabled={optionsLoading || entry.materialId === "0"}
+                                  placeholder="وجه واحد"
+                                  searchPlaceholder="بحث..."
+                                />
+                              </div>
                             </div>
 
-                            <div
-                              className={cn(
-                                "rounded-lg border p-3 space-y-2",
-                                errs.slovanValue
-                                  ? "border-red-400 bg-red-50/70 ring-2 ring-red-300/50"
-                                  : "border-amber-200 bg-amber-50/60"
-                              )}
-                            >
-                              <label className="flex items-center gap-2 text-sm cursor-pointer">
-                                <Checkbox
-                                  checked={entry.slovanEnabled}
-                                  onCheckedChange={(v) =>
-                                    updateEntry(entry.id, {
-                                      slovanEnabled: !!v,
-                                      slovanValue: v ? entry.slovanValue : "0",
-                                    })
-                                  }
-                                />
-                                سلوفان
-                              </label>
-                              {entry.slovanEnabled && (
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 animate-in fade-in">
+                            <div className="space-y-2">
+                              <div
+                                className={cn(
+                                  "rounded-lg border p-3 space-y-2",
+                                  errs.slovanValue
+                                    ? "border-red-400 bg-red-50/70 ring-2 ring-red-300/50"
+                                    : "border-amber-200 bg-amber-50/60"
+                                )}
+                              >
+                                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                                  <Checkbox
+                                    checked={entry.slovanEnabled}
+                                    onCheckedChange={(v) =>
+                                      updateEntry(entry.id, {
+                                        slovanEnabled: !!v,
+                                        slovanValue: v ? entry.slovanValue : "0",
+                                      })
+                                    }
+                                  />
+                                  سلوفان
+                                </label>
+                                {entry.slovanEnabled && (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 animate-in fade-in">
+                                    <div
+                                      className="space-y-1"
+                                      ref={(node) => setFieldNodeRef(entry.id, "slovanValue", node)}
+                                    >
+                                      <Label
+                                        className={cn(
+                                          "text-[11px]",
+                                          errs.slovanValue
+                                            ? "text-red-600 font-semibold"
+                                            : "text-muted-foreground"
+                                        )}
+                                      >
+                                        نوع السلوفان (حسب الكمية)
+                                      </Label>
+                                      <SearchableSelect
+                                        options={slovanOptionsList}
+                                        value={entry.slovanValue}
+                                        onValueChange={(v) =>
+                                          updateEntry(entry.id, { slovanValue: v })
+                                        }
+                                        disabled={optionsLoading}
+                                        placeholder="— اختر نوع السلوفان —"
+                                        searchPlaceholder="بحث..."
+                                        className={cn(errs.slovanValue && FIELD_ERROR_CLASS)}
+                                      />
+                                      {errs.slovanValue && (
+                                        <p className="text-[10px] text-red-600">{errs.slovanValue}</p>
+                                      )}
+                                    </div>
+                                    <div className="space-y-1">
+                                      <Label className="text-[11px] text-muted-foreground">
+                                        أوجه السلوفان
+                                      </Label>
+                                      <SearchableSelect
+                                        options={PRINT_FACES}
+                                        value={entry.slovanFaces}
+                                        onValueChange={(v) =>
+                                          updateEntry(entry.id, { slovanFaces: v as PdfFaces })
+                                        }
+                                        placeholder="وجه واحد"
+                                        searchPlaceholder="بحث..."
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div
+                                className={cn(
+                                  "rounded-lg border p-3 space-y-2",
+                                  errs.bindingValue
+                                    ? "border-red-400 bg-red-50/70 ring-2 ring-red-300/50"
+                                    : "border-sky-200 bg-sky-50/60"
+                                )}
+                              >
+                                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                                  <Checkbox
+                                    checked={entry.bindingEnabled}
+                                    onCheckedChange={(v) =>
+                                      updateEntry(entry.id, {
+                                        bindingEnabled: !!v,
+                                        bindingValue: v ? entry.bindingValue : "0",
+                                      })
+                                    }
+                                  />
+                                  التجليد
+                                </label>
+                                {entry.bindingEnabled && (
                                   <div
-                                    className="space-y-1"
-                                    ref={(node) => setFieldNodeRef(entry.id, "slovanValue", node)}
+                                    className="space-y-1 animate-in fade-in"
+                                    ref={(node) => setFieldNodeRef(entry.id, "bindingValue", node)}
                                   >
                                     <Label
                                       className={cn(
                                         "text-[11px]",
-                                        errs.slovanValue
+                                        errs.bindingValue
                                           ? "text-red-600 font-semibold"
                                           : "text-muted-foreground"
                                       )}
                                     >
-                                      نوع السلوفان (حسب الكمية)
+                                      نوع التجليد (حسب الكمية)
                                     </Label>
                                     <SearchableSelect
-                                      options={slovanOptionsList}
-                                      value={entry.slovanValue}
-                                      onValueChange={(v) => updateEntry(entry.id, { slovanValue: v })}
+                                      options={bindingOptionsList}
+                                      value={entry.bindingValue}
+                                      onValueChange={(v) =>
+                                        updateEntry(entry.id, { bindingValue: v })
+                                      }
                                       disabled={optionsLoading}
-                                      placeholder="— اختر نوع السلوفان —"
+                                      placeholder="— اختر نوع التجليد —"
                                       searchPlaceholder="بحث..."
-                                      className={cn(errs.slovanValue && FIELD_ERROR_CLASS)}
+                                      className={cn(errs.bindingValue && FIELD_ERROR_CLASS)}
                                     />
-                                    {errs.slovanValue && (
-                                      <p className="text-[10px] text-red-600">{errs.slovanValue}</p>
+                                    {errs.bindingValue && (
+                                      <p className="text-[10px] text-red-600">{errs.bindingValue}</p>
                                     )}
                                   </div>
-                                  <div className="space-y-1">
-                                    <Label className="text-[11px] text-muted-foreground">أوجه السلوفان</Label>
-                                    <SearchableSelect
-                                      options={PRINT_FACES}
-                                      value={entry.slovanFaces}
-                                      onValueChange={(v) =>
-                                        updateEntry(entry.id, { slovanFaces: v as PdfFaces })
+                                )}
+                              </div>
+
+                              <div
+                                className={cn(
+                                  "rounded-lg border p-3 space-y-2",
+                                  errs.packagingCoverTypeId || errs.packagingSizeId
+                                    ? "border-red-400 bg-red-50/70 ring-2 ring-red-300/50"
+                                    : "border-emerald-200 bg-emerald-50/60"
+                                )}
+                              >
+                                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                                  <Checkbox
+                                    checked={entry.packagingEnabled}
+                                    onCheckedChange={(v) =>
+                                      updateEntry(entry.id, {
+                                        packagingEnabled: !!v,
+                                        packagingCoverTypeId: v
+                                          ? entry.packagingCoverTypeId
+                                          : "0",
+                                        packagingSizeId: v ? entry.packagingSizeId : "",
+                                      })
+                                    }
+                                  />
+                                  التغليف
+                                </label>
+                                {entry.packagingEnabled && (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 animate-in fade-in">
+                                    <div
+                                      className="space-y-1"
+                                      ref={(node) =>
+                                        setFieldNodeRef(entry.id, "packagingCoverTypeId", node)
                                       }
-                                      placeholder="وجه واحد"
-                                      searchPlaceholder="بحث..."
-                                    />
+                                    >
+                                      <Label
+                                        className={cn(
+                                          "text-[11px]",
+                                          errs.packagingCoverTypeId
+                                            ? "text-red-600 font-semibold"
+                                            : "text-muted-foreground"
+                                        )}
+                                      >
+                                        نوع التغليف
+                                      </Label>
+                                      <SearchableSelect
+                                        options={packagingCoverOptionsList}
+                                        value={entry.packagingCoverTypeId}
+                                        onValueChange={(v) =>
+                                          updateEntry(entry.id, { packagingCoverTypeId: v })
+                                        }
+                                        disabled={optionsLoading}
+                                        placeholder="— اختر نوع التغليف —"
+                                        searchPlaceholder="بحث..."
+                                        className={cn(
+                                          errs.packagingCoverTypeId && FIELD_ERROR_CLASS
+                                        )}
+                                      />
+                                      {errs.packagingCoverTypeId && (
+                                        <p className="text-[10px] text-red-600">
+                                          {errs.packagingCoverTypeId}
+                                        </p>
+                                      )}
+                                    </div>
+                                    <div
+                                      className="space-y-1"
+                                      ref={(node) =>
+                                        setFieldNodeRef(entry.id, "packagingSizeId", node)
+                                      }
+                                    >
+                                      <Label
+                                        className={cn(
+                                          "text-[11px]",
+                                          errs.packagingSizeId
+                                            ? "text-red-600 font-semibold"
+                                            : "text-muted-foreground"
+                                        )}
+                                      >
+                                        مقاس التغليف
+                                      </Label>
+                                      <SearchableSelect
+                                        options={packagingSizeOptionsList}
+                                        value={entry.packagingSizeId}
+                                        onValueChange={(v) =>
+                                          updateEntry(entry.id, { packagingSizeId: v })
+                                        }
+                                        disabled={optionsLoading}
+                                        placeholder="— اختر المقاس —"
+                                        searchPlaceholder="بحث..."
+                                        className={cn(errs.packagingSizeId && FIELD_ERROR_CLASS)}
+                                      />
+                                      {errs.packagingSizeId && (
+                                        <p className="text-[10px] text-red-600">
+                                          {errs.packagingSizeId}
+                                        </p>
+                                      )}
+                                    </div>
                                   </div>
-                                </div>
-                              )}
+                                )}
+                              </div>
                             </div>
 
                             {!hidePrices && (
@@ -1699,6 +2227,12 @@ export function WorkOrderView2({
                                   طباعة: {price.printTotal.toFixed(2)}
                                   {entry.slovanEnabled
                                     ? ` + سلوفان: ${price.slovanTotal.toFixed(2)}`
+                                    : ""}
+                                  {entry.bindingEnabled
+                                    ? ` + تجليد: ${price.bindingTotal.toFixed(2)}`
+                                    : ""}
+                                  {entry.packagingEnabled
+                                    ? ` + تغليف: ${price.packagingTotal.toFixed(2)}`
                                     : ""}
                                 </span>
                                 <span className="font-semibold tabular-nums text-foreground">

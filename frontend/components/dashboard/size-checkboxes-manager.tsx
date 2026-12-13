@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { materialSizeSettingApi, type MaterialSizeSettingCategory } from "@/lib/api"
 import { useMaterialSizes } from "@/hooks/use-material-sizes"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 interface SizeCheckboxesManagerProps {
   pageTitle: string
@@ -89,7 +90,7 @@ export function SizeCheckboxesManager({
         </CardHeader>
         <CardContent className="p-4 sm:p-6">
           {loading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {SIZES.map((size) => (

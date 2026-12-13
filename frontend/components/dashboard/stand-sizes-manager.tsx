@@ -8,6 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Select } from "@/components/ui/select"
 import { useMaterialSizes } from "@/hooks/use-material-sizes"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 const ROLL_UP_TYPES = [
   { value: "1", label: "رول اب" },
@@ -91,7 +92,7 @@ export function StandSizesManager() {
           </div>
 
           {loading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
               {SIZES.map((size) => (

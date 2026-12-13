@@ -10,6 +10,7 @@ import { AdvancedDataTable } from "@/components/dashboard/advanced-data-table"
 import { DeleteDialog } from "@/components/dashboard/delete-dialog"
 import { materialSizeSettingApi, productMaterialApi, slovanTypeApi, coverPricingApi, type PrintingMaterialFull } from "@/lib/api"
 import { useMaterialSizes } from "@/hooks/use-material-sizes"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 /** ألوان الطباعة — ثابتة حتى يتوفر API من إعدادات الخامات */
 const COVER_COLORS = [
@@ -413,7 +414,7 @@ export function CoverPricingManager() {
 
       <div className="border-t border-slate-200 pt-6">
         {loadingRows ? (
-          <p className="text-slate-500 py-4">جاري التحميل...</p>
+          <SectionLoader variant="compact" className="py-8" />
         ) : (
         <AdvancedDataTable
           title="سجل تسعير الأغلفة"

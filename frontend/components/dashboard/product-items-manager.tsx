@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { AdvancedDataTable } from "./advanced-data-table"
 import { EditDialog } from "./edit-dialog"
 import { DeleteDialog } from "./delete-dialog"
+import { SectionLoader } from "@/components/ui/section-loader"
 import { 
   ProductItem, 
   productSpecificationApi, 
@@ -196,7 +197,7 @@ export function ProductItemsManager({ type, title }: ProductItemsManagerProps) {
           <h2 className="text-2xl font-bold text-foreground">{title}</h2>
         </div>
         <div className="flex items-center justify-center py-12">
-          <p className="text-muted-foreground">جاري التحميل...</p>
+          <SectionLoader variant="compact" className="py-8" />
         </div>
       </div>
     )

@@ -301,6 +301,13 @@ class WorkOrderExecutionService
 
         $this->syncWorkOrderItemsWithLegacySectionStep((int) $workOrder->id, $stepId);
 
+        if (($workOrder->execution_status ?? '') === 'completed') {
+            $completedId = (int) $workOrder->id;
+            DB::afterCommit(static function () use ($completedId) {
+                \App\Support\HpDfeImpressionsSync::afterResponse($completedId);
+            });
+        }
+
         return $workOrder->fresh(['client', 'creator:id,name,email', 'productionSteps']);
     }
 
@@ -583,6 +590,7 @@ class WorkOrderExecutionService
             if ($woFresh) {
                 app(WorkOrderTelegramNotifier::class)->notifyCompleted($woFresh);
                 $this->queueWorkOrderReadyMail($woFresh);
+                \App\Support\HpDfeImpressionsSync::afterResponse((int) $woFresh->id);
             }
         }
     }
@@ -642,6 +650,7 @@ class WorkOrderExecutionService
             if ($woFresh) {
                 app(WorkOrderTelegramNotifier::class)->notifyCompleted($woFresh);
                 $this->queueWorkOrderReadyMail($woFresh);
+                \App\Support\HpDfeImpressionsSync::afterResponse((int) $woFresh->id);
             }
         }
     }

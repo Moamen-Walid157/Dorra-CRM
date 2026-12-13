@@ -17,8 +17,13 @@ class ServeCommand extends BaseServeCommand
     /** @var string */
     protected $pendingOutput = '';
 
+    /** @var int unix timestamp of last schedule:run tick */
+    protected $lastScheduleRunAt = 0;
+
     /**
      * Buffer incomplete lines before parsing request logs.
+     * Also ticks Laravel's scheduler ~every 60s so hp-dfe:sync-impressions
+     * runs automatically while `php artisan serve` is up (no Windows cron needed).
      *
      * @return callable(string, string): void
      */
@@ -33,6 +38,16 @@ class ServeCommand extends BaseServeCommand
                 $line = substr($this->pendingOutput, 0, $pos);
                 $this->pendingOutput = substr($this->pendingOutput, $pos + 1);
                 $parent($type, $line."\n");
+            }
+
+            $now = time();
+            if ($now - $this->lastScheduleRunAt >= 60) {
+                $this->lastScheduleRunAt = $now;
+                try {
+                    \Illuminate\Support\Facades\Artisan::call('schedule:run');
+                } catch (\Throwable) {
+                    // Never break the HTTP server because of a scheduler tick.
+                }
             }
         };
     }

@@ -11,6 +11,7 @@ import { DeleteDialog } from "@/components/dashboard/delete-dialog"
 import { productMaterialApi } from "@/lib/api"
 import { materialPricingApi } from "@/lib/api"
 import { useMaterialSizes } from "@/hooks/use-material-sizes"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 export interface MaterialPricingRow {
   id: string
@@ -275,7 +276,7 @@ export function MaterialPricingManager() {
                 ))}
               </Select>
               {loadingMaterials && (
-                <p className="text-xs text-slate-500">جاري التحميل...</p>
+                <SectionLoader variant="compact" className="justify-start py-1 text-xs" label="جاري التحميل" />
               )}
             </div>
             <div className="space-y-2">
@@ -356,7 +357,7 @@ export function MaterialPricingManager() {
 
       <div className="border-t border-slate-200 pt-6">
         {loadingRows ? (
-          <p className="text-slate-500 py-4">جاري التحميل...</p>
+          <SectionLoader variant="compact" className="py-8" />
         ) : (
           <AdvancedDataTable
             title="سجل تسعير الخامات"

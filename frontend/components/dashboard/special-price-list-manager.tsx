@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { FileDown, FileText } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { priceListApi, cardPricingApi, generalPrintPricingApi, generalCopyPricingApi, generalScanPricingApi, slovanPricingApi, folderPricingApi, servicesPricingApi, bindingPricingApi } from "@/lib/api"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 // Row types for tables (data from APIs)
 type PrintRow = { id: string; measure: string; color: string; from: string; to: string; price: string }
@@ -514,7 +515,7 @@ export function SpecialPriceListManager({ priceListId: propPriceListId, onClearE
               </div>
             </div>
           </form>
-          {loading && <p className="text-slate-500 text-sm mt-2">جاري التحميل...</p>}
+          {loading && <SectionLoader variant="compact" className="mt-2 py-2" />}
         </CardContent>
       </Card>
 
@@ -534,7 +535,7 @@ export function SpecialPriceListManager({ priceListId: propPriceListId, onClearE
         <TabsContent value="print" className="mt-4">
           <ExportButtons />
           {printLoading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : (
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto overflow-y-auto max-h-[450px]">
@@ -584,7 +585,7 @@ export function SpecialPriceListManager({ priceListId: propPriceListId, onClearE
         <TabsContent value="copy" className="mt-4">
           <ExportButtons />
           {copyLoading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : (
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto overflow-y-auto max-h-[450px]">
@@ -628,7 +629,7 @@ export function SpecialPriceListManager({ priceListId: propPriceListId, onClearE
         <TabsContent value="scan" className="mt-4">
           <ExportButtons />
           {scanLoading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : (
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto overflow-y-auto max-h-[450px]">
@@ -672,7 +673,7 @@ export function SpecialPriceListManager({ priceListId: propPriceListId, onClearE
         <TabsContent value="slovan" className="mt-4">
           <ExportButtons />
           {slovanLoading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : (
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto overflow-y-auto max-h-[450px]">
@@ -716,7 +717,7 @@ export function SpecialPriceListManager({ priceListId: propPriceListId, onClearE
         <TabsContent value="bcard" className="mt-4">
           <ExportButtons />
           {bcardLoading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : (
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto overflow-y-auto max-h-[450px]">
@@ -778,7 +779,7 @@ export function SpecialPriceListManager({ priceListId: propPriceListId, onClearE
         <TabsContent value="folder" className="mt-4">
           <ExportButtons />
           {folderLoading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : (
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto overflow-y-auto max-h-[450px]">
@@ -834,7 +835,7 @@ export function SpecialPriceListManager({ priceListId: propPriceListId, onClearE
         <TabsContent value="services" className="mt-4">
           <ExportButtons />
           {serviceLoading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : (
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto overflow-y-auto max-h-[450px]">
@@ -878,7 +879,7 @@ export function SpecialPriceListManager({ priceListId: propPriceListId, onClearE
         <TabsContent value="binding" className="mt-4">
           <ExportButtons />
           {bindingLoading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : (
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto overflow-y-auto max-h-[450px]">

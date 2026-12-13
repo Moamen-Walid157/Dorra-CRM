@@ -9,6 +9,7 @@ import { Select } from "@/components/ui/select"
 import { AdvancedDataTable } from "@/components/dashboard/advanced-data-table"
 import { DeleteDialog } from "@/components/dashboard/delete-dialog"
 import { rigPricingApi } from "@/lib/api"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 /** أنواع الريجة - ثابتة: فردي، ثنائي، ثلاثي، رباعي، خماسي، سداسي، سباعي */
 const RIG_TYPES = [
@@ -204,7 +205,7 @@ export function FoldingPricingManager() {
 
       <div className="border-t border-slate-200 pt-6">
         {loadingRows ? (
-          <p className="text-slate-500 py-4">جاري التحميل...</p>
+          <SectionLoader variant="compact" className="py-8" />
         ) : (
           <AdvancedDataTable
             title="سجل تسعير الريجة"

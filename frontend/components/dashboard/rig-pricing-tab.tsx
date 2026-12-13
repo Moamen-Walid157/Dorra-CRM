@@ -1,5 +1,6 @@
 "use client"
 
+import { SectionLoader } from "@/components/ui/section-loader"
 import { useState, useEffect } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -206,9 +207,7 @@ export function RigPricingTab() {
                 النوع
               </Label>
               {loadingOptions ? (
-                <div className="h-10 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-400 text-sm">
-                  جاري التحميل...
-                </div>
+                <SectionLoader variant="field" />
               ) : (
                 <Select
                   id="rig-type"

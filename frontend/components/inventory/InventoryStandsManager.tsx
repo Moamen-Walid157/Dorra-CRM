@@ -10,6 +10,7 @@ import { StandCard } from "@/components/inventory/StandCard"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 function MetricCard({ label, value }: { label: string; value: string }) {
   return (
@@ -65,7 +66,7 @@ export function InventoryStandsManager() {
         <div className="flex items-center justify-between gap-3">
           <div>
             <div className="text-xl font-bold text-foreground">إدارة الرفوف والمخازن</div>
-            <div className="text-sm text-muted-foreground mt-0.5">جاري التحميل…</div>
+            <SectionLoader variant="compact" className="mt-1" />
           </div>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">

@@ -7,6 +7,7 @@ import { AdvancedDataTable } from "./advanced-data-table"
 import { DeleteDialog } from "./delete-dialog"
 import { LayoutDashboard } from "lucide-react"
 import { priceListApi, type PriceListItem as ApiPriceListItem } from "@/lib/api"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 export interface PriceListItem {
   id: number | string
@@ -101,7 +102,7 @@ export function PriceListsListManager({ onAddNew, onEdit }: PriceListsListManage
       <Card className="border border-slate-200 bg-white">
         <CardContent className="p-0">
           {loading ? (
-            <p className="p-4 text-slate-500">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="p-6" />
           ) : (
             <AdvancedDataTable
               title="قوائم الأسعار"

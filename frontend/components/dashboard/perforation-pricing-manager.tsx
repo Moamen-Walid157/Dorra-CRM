@@ -10,6 +10,7 @@ import { AdvancedDataTable } from "@/components/dashboard/advanced-data-table"
 import { DeleteDialog } from "@/components/dashboard/delete-dialog"
 import { sharsharaPricingApi, bookCountSettingApi } from "@/lib/api"
 import { useMaterialSizes } from "@/hooks/use-material-sizes"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 /** النوع والكمية بالدفتر يُحمّلان من إعدادات التجليد - كميات الدفاتر والنوت بوك */
 interface BookCountOption {
@@ -277,7 +278,7 @@ export function PerforationPricingManager() {
 
       <div className="border-t border-slate-200 pt-6">
         {loadingRows ? (
-          <p className="text-slate-500 py-4">جاري التحميل...</p>
+          <SectionLoader variant="compact" className="py-8" />
         ) : (
           <AdvancedDataTable
             title="سجل تسعير الشرشرة"

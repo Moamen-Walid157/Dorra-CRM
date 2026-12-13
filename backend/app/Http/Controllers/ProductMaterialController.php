@@ -10,7 +10,10 @@ class ProductMaterialController extends Controller
 {
     public function index()
     {
-        $materials = ProductMaterial::orderBy('name')->get();
+        $materials = ProductMaterial::orderBy('name')
+            ->orderByRaw('weight_grams IS NULL')
+            ->orderBy('weight_grams')
+            ->get();
 
         return response()->json([
             'success' => true,
@@ -41,24 +44,61 @@ class ProductMaterialController extends Controller
             ], 422);
         }
 
-        if ($this->nameTaken($request->name)) {
+        $name = trim((string) $request->name);
+        $weightGrams = $request->input('weight_grams');
+        $weightGrams = $weightGrams === null || $weightGrams === ''
+            ? null
+            : (int) $weightGrams;
+
+        if ($this->nameWeightTaken($name, $weightGrams)) {
             return response()->json([
                 'success' => false,
-                'message' => 'اسم الخامة مستخدم بالفعل',
-                'errors' => ['name' => ['اسم الخامة مستخدم بالفعل']],
+                'message' => 'هذه الخامة بنفس الوزن موجودة بالفعل',
+                'errors' => ['name' => ['هذه الخامة بنفس الوزن موجودة بالفعل']],
             ], 422);
         }
 
+        $sibling = $this->newestSibling($name);
+
+        $materialType = $request->input('material_type');
+        if (($materialType === null || trim((string) $materialType) === '') && $sibling) {
+            $materialType = $sibling->material_type;
+        }
+
+        $selectedSizes = $request->input('selected_sizes');
+        if (($selectedSizes === null || $selectedSizes === []) && $sibling) {
+            $selectedSizes = $sibling->selected_sizes;
+        }
+
+        $printTypes = $request->input('print_types');
+        if ($printTypes === null && $sibling) {
+            $printTypes = $sibling->print_types;
+        }
+
+        $colors = $request->input('colors');
+        if ($colors === null && $sibling) {
+            $colors = $sibling->colors;
+        }
+
+        $extraOptions = $request->input('extra_options');
+        if ($extraOptions === null && $sibling) {
+            $extraOptions = $sibling->extra_options;
+        }
+
+        $doubleFace = $request->has('double_face')
+            ? $request->boolean('double_face')
+            : ($sibling?->double_face ?? false);
+
         $material = ProductMaterial::create([
-            'name' => $request->name,
-            'material_type' => $request->input('material_type'),
-            'selected_sizes' => $request->input('selected_sizes'),
-            'print_types' => $request->input('print_types'),
-            'colors' => $request->input('colors'),
-            'double_face' => $request->boolean('double_face'),
-            'extra_options' => $request->input('extra_options'),
+            'name' => $name,
+            'material_type' => $materialType,
+            'selected_sizes' => $selectedSizes,
+            'print_types' => $printTypes,
+            'colors' => $colors,
+            'double_face' => $doubleFace,
+            'extra_options' => $extraOptions,
             'price' => round((float) $request->input('price', 0) * 1.10, 4),
-            'weight_grams' => $request->input('weight_grams'),
+            'weight_grams' => $weightGrams,
         ]);
 
         return response()->json([
@@ -72,7 +112,7 @@ class ProductMaterialController extends Controller
     {
         $material = ProductMaterial::find($id);
 
-        if (!$material) {
+        if (! $material) {
             return response()->json([
                 'success' => false,
                 'message' => 'Material not found',
@@ -89,7 +129,7 @@ class ProductMaterialController extends Controller
     {
         $material = ProductMaterial::find($id);
 
-        if (!$material) {
+        if (! $material) {
             return response()->json([
                 'success' => false,
                 'message' => 'Material not found',
@@ -117,16 +157,23 @@ class ProductMaterialController extends Controller
             ], 422);
         }
 
-        if ($request->has('name') && $this->nameTaken($request->name, (int) $material->id)) {
+        $name = $request->has('name') ? trim((string) $request->name) : $material->name;
+        $weightGrams = $request->has('weight_grams')
+            ? ($request->input('weight_grams') === null || $request->input('weight_grams') === ''
+                ? null
+                : (int) $request->input('weight_grams'))
+            : $material->weight_grams;
+
+        if ($this->nameWeightTaken($name, $weightGrams !== null ? (int) $weightGrams : null, (int) $material->id)) {
             return response()->json([
                 'success' => false,
-                'message' => 'اسم الخامة مستخدم بالفعل',
-                'errors' => ['name' => ['اسم الخامة مستخدم بالفعل']],
+                'message' => 'هذه الخامة بنفس الوزن موجودة بالفعل',
+                'errors' => ['name' => ['هذه الخامة بنفس الوزن موجودة بالفعل']],
             ], 422);
         }
 
         $material->update([
-            'name' => $request->has('name') ? $request->name : $material->name,
+            'name' => $name,
             'material_type' => $request->has('material_type') ? $request->material_type : $material->material_type,
             'selected_sizes' => $request->has('selected_sizes') ? $request->selected_sizes : $material->selected_sizes,
             'print_types' => $request->has('print_types') ? $request->print_types : $material->print_types,
@@ -134,7 +181,7 @@ class ProductMaterialController extends Controller
             'double_face' => $request->has('double_face') ? $request->boolean('double_face') : $material->double_face,
             'extra_options' => $request->has('extra_options') ? $request->extra_options : $material->extra_options,
             'price' => $request->has('price') ? round((float) $request->price * 1.10, 4) : $material->price,
-            'weight_grams' => $request->has('weight_grams') ? $request->weight_grams : $material->weight_grams,
+            'weight_grams' => $weightGrams,
         ]);
 
         return response()->json([
@@ -148,7 +195,7 @@ class ProductMaterialController extends Controller
     {
         $material = ProductMaterial::find($id);
 
-        if (!$material) {
+        if (! $material) {
             return response()->json([
                 'success' => false,
                 'message' => 'Material not found',
@@ -163,13 +210,33 @@ class ProductMaterialController extends Controller
         ]);
     }
 
-    private function nameTaken(string $name, ?int $ignoreId = null): bool
+    /**
+     * Same material name may exist with different weights; block duplicate name+weight.
+     * Null weight is its own bucket.
+     */
+    private function nameWeightTaken(string $name, ?int $weightGrams, ?int $ignoreId = null): bool
     {
-        $query = ProductMaterial::query()->whereRaw('LOWER(name) = ?', [mb_strtolower(trim($name))]);
+        $query = ProductMaterial::query()
+            ->whereRaw('LOWER(name) = ?', [mb_strtolower(trim($name))]);
+
+        if ($weightGrams === null) {
+            $query->whereNull('weight_grams');
+        } else {
+            $query->where('weight_grams', $weightGrams);
+        }
+
         if ($ignoreId !== null) {
             $query->where('id', '!=', $ignoreId);
         }
 
         return $query->exists();
+    }
+
+    private function newestSibling(string $name): ?ProductMaterial
+    {
+        return ProductMaterial::query()
+            ->whereRaw('LOWER(name) = ?', [mb_strtolower(trim($name))])
+            ->orderByDesc('id')
+            ->first();
     }
 }

@@ -11,6 +11,7 @@ import { DeleteDialog } from "./delete-dialog"
 import { machineApi, type Machine, type MachineStepType } from "@/lib/api"
 import { Plus, Printer } from "lucide-react"
 import { Checkbox } from "@/components/ui/checkbox"
+import { SectionLoader } from "@/components/ui/section-loader"
 import {
   Dialog,
   DialogContent,
@@ -257,7 +258,7 @@ export function MachinesManager() {
       <div className="space-y-6">
         <h2 className="text-2xl font-bold text-foreground">الماكينات</h2>
         <div className="flex items-center justify-center py-12">
-          <p className="text-muted-foreground">جاري التحميل...</p>
+          <SectionLoader variant="compact" className="py-8" />
         </div>
       </div>
     )

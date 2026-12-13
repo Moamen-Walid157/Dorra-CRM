@@ -155,6 +155,11 @@ class WorkOrderStatusService
                 $locked->execution_status = 'completed';
                 $locked->save();
 
+                $completedId = (int) $locked->id;
+                DB::afterCommit(static function () use ($completedId) {
+                    \App\Support\HpDfeImpressionsSync::afterResponse($completedId);
+                });
+
                 return $locked->fresh();
             }
 

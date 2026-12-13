@@ -7,6 +7,7 @@ use App\Models\MachinePrintJob;
 use App\Models\WorkOrder;
 use App\Services\HpDfeAuditService;
 use App\Services\HpDfePrintService;
+use App\Support\HpDfeImpressionsSync;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
@@ -93,6 +94,11 @@ class MachinePrintJobController extends Controller
                 $result['print_job_id'] = $record->id;
                 $result['estimated_impressions'] = $estimated;
                 $result['machine_counter_before'] = $counterBefore;
+
+                // After response: try pulling clicks/counters (press may still be printing —
+                // scheduler will retry every minute until values land).
+                $woId = isset($validated['work_order_id']) ? (int) $validated['work_order_id'] : null;
+                HpDfeImpressionsSync::afterResponse($woId > 0 ? $woId : null);
             }
 
             $autoPress = ! empty($result['auto_send_to_press']);

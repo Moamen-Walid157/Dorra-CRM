@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { AdvancedDataTable } from "@/components/dashboard/advanced-data-table"
 import { DeleteDialog } from "@/components/dashboard/delete-dialog"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 export interface RigTypeRow {
   id: string
@@ -132,7 +133,7 @@ export function RigTypesManager() {
 
       <div className="border-t border-slate-200 pt-6">
         {loading ? (
-          <p className="text-slate-500 py-4">جاري التحميل...</p>
+          <SectionLoader variant="compact" className="py-8" />
         ) : (
           <AdvancedDataTable
             title="قائمة أنواع الريجة"

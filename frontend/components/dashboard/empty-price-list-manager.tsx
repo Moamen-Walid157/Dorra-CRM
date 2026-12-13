@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Select } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
 import { priceListApi } from "@/lib/api"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 const SIZES = [
   { value: "1033", label: "B5" },
@@ -599,7 +600,7 @@ export function EmptyPriceListManager({ priceListId: propPriceListId }: EmptyPri
           </Button>
         )}
       </div>
-      {loading && <p className="text-slate-500 text-sm mt-2">جاري التحميل...</p>}
+      {loading && <SectionLoader variant="compact" className="mt-2 py-2" />}
     </div>
   )
 }

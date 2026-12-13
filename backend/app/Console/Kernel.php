@@ -22,7 +22,10 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule): void
     {
         // Pull Indigo/Production Pro impressions (clicks) for open DFE jobs.
-        $schedule->command('hp-dfe:sync-impressions')->everyFiveMinutes()->withoutOverlapping();
+        // everyMinute so counters appear soon after print without a manual artisan call.
+        $schedule->command('hp-dfe:sync-impressions --limit=60')
+            ->everyMinute()
+            ->withoutOverlapping(5);
     }
 
     /**

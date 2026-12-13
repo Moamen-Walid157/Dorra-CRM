@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react"
 import { stockMovementsApi, type StockMovementRow } from "@/lib/api"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 const TYPE_LABEL: Record<string, string> = {
   IN: "إضافة",
@@ -55,7 +56,7 @@ export function StockMovementsTable({ stockType, stockId, workOrderId, title = "
   return (
     <div className="mt-3" data-testid="stock-movements">
       <p className="mb-2 text-sm font-semibold text-slate-800">{title}</p>
-      {loading ? <p className="text-sm text-slate-500">جاري التحميل...</p> : null}
+      {loading ? <SectionLoader variant="compact" className="py-4" /> : null}
       {error ? <p className="text-sm text-red-700">{error}</p> : null}
       {!loading && rows.length === 0 ? <p className="text-sm text-slate-500">لا توجد حركات</p> : null}
       {rows.length > 0 ? (

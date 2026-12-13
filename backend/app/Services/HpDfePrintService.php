@@ -587,13 +587,17 @@ XML;
         }
 
         $safeColors = $this->xmlEscape($colors);
+        $safeSides = $this->xmlEscape($sides);
+        $facesLabel = $faces === '2' ? '2' : '1';
         // Specs the operator selected in CRM — applied as DFE/press ticket defaults.
+        // Colors → ProcessColorModel; Faces → Sides (DigitalPrintingParams + LayoutPreparationParams).
         $specsComments = <<<XML
 
-  <Comment Name="DorraCRM">colors={$safeColors}; color_count={$colorCount}; faces={$faces}; copies={$copies}; mode={$submitMode}; auto_press={$routeToPress}</Comment>
+  <Comment Name="DorraCRM">colors={$safeColors}; color_count={$colorCount}; faces={$facesLabel}; sides={$safeSides}; copies={$copies}; mode={$submitMode}; auto_press={$routeToPress}</Comment>
   <Comment Name="PrintColors">{$safeColors}</Comment>
   <Comment Name="ColorCount">{$colorCount}</Comment>
-  <Comment Name="Faces">{$faces}</Comment>
+  <Comment Name="Faces">{$facesLabel}</Comment>
+  <Comment Name="Sides">{$safeSides}</Comment>
   <Comment Name="Copies">{$copies}</Comment>
 XML;
 
@@ -608,7 +612,11 @@ XML;
       </LayoutElement>
     </RunList>
     <Component Class="Quantity" ComponentType="FinalProduct" ID="CO001" Status="Unavailable"/>
-    <DigitalPrintingParams Class="Parameter" ID="DPP001" Status="Available" Sides="{$sides}"/>
+    <LayoutPreparationParams Class="Parameter" ID="LPP001" Status="Available" Sides="{$safeSides}"/>
+    <DigitalPrintingParams Class="Parameter" ID="DPP001" Status="Available" Sides="{$safeSides}">
+      <GeneralID DataType="integer" IDUsage="DorraFaces" IDValue="{$facesLabel}"/>
+      <GeneralID DataType="NMTOKEN" IDUsage="DorraSides" IDValue="{$safeSides}"/>
+    </DigitalPrintingParams>
     <ColorantControl Class="Parameter" ID="CC001" Status="Available" ProcessColorModel="{$processColorModel}">
       <GeneralID DataType="integer" IDUsage="DorraColorCount" IDValue="{$colorCount}"/>
       <GeneralID DataType="string" IDUsage="DorraColorCode" IDValue="{$safeColors}"/>
@@ -616,6 +624,7 @@ XML;
   </ResourcePool>
   <ResourceLinkPool>
     <RunListLink Usage="Input" rRef="RL001"/>
+    <LayoutPreparationParamsLink Usage="Input" rRef="LPP001"/>
     <DigitalPrintingParamsLink Usage="Input" rRef="DPP001"/>
     <ColorantControlLink Usage="Input" rRef="CC001"/>{$usageCounterLink}{$deviceLink}{$nodeInfoLink}
     <ComponentLink Amount="{$copies}" Usage="Output" rRef="CO001"/>

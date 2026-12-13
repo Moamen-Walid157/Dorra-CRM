@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { AdvancedDataTable } from "./advanced-data-table"
 import { DeleteDialog } from "./delete-dialog"
+import { SectionLoader } from "@/components/ui/section-loader"
 import {
   HowKnowUs,
   howKnowUsApi,
@@ -151,7 +152,7 @@ export function HowKnowUsManager() {
           <h2 className="text-2xl font-bold text-slate-900">كيف تعرفت علينا</h2>
         </div>
         <div className="flex items-center justify-center py-12">
-          <p className="text-slate-600">جاري التحميل...</p>
+          <SectionLoader variant="compact" className="py-8" />
         </div>
       </div>
     )

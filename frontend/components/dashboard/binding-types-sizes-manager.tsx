@@ -6,6 +6,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { bindingCubeSettingApi } from "@/lib/api"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 const PLASTIC_ITEMS = [
   { id: "21", label: "10" },
@@ -115,7 +116,7 @@ export function BindingTypesSizesManager() {
   }
 
   if (loading) {
-    return <p className="text-slate-500 py-4">جاري التحميل...</p>
+    return <SectionLoader variant="compact" className="py-8" />
   }
 
   return (

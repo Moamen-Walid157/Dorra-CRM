@@ -1,17 +1,17 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useMemo } from "react"
 import { Button } from "@/components/ui/button"
 import { productMaterialApi } from "@/lib/api"
 import type { PrintingMaterialFull } from "@/lib/api"
-import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Select } from "@/components/ui/select"
+import { SearchableSelect } from "@/components/ui/searchable-select"
 import { AdvancedDataTable } from "@/components/dashboard/advanced-data-table"
 import { DeleteDialog } from "@/components/dashboard/delete-dialog"
 import { useMaterialSizes } from "@/hooks/use-material-sizes"
 import { Package } from "lucide-react"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 const MATERIAL_TYPES = [
   { value: "1", label: "ورق" },
@@ -46,6 +46,15 @@ const WEIGHT_OPTIONS = [
   { value: "350", label: "350 جرام" },
 ]
 
+type MaterialApiItem = {
+  id: number
+  name: string
+  material_type?: string | null
+  weight_grams?: number | null
+  colors?: Record<string, boolean> | null
+  double_face?: boolean | null
+}
+
 function formatColors(colors: Record<string, boolean> | null | undefined): string {
   if (!colors || typeof colors !== "object") return "—"
   const allSelected = COLOR_OPTIONS.every((c) => colors[c.id])
@@ -56,6 +65,27 @@ function formatColors(colors: Record<string, boolean> | null | undefined): strin
 
 function formatFaces(doubleFace: boolean | null | undefined): string {
   return doubleFace ? "وجهين" : "وجه واحد"
+}
+
+function toRow(item: MaterialApiItem): PrintingMaterialRow {
+  return {
+    id: String(item.id),
+    material: item.name,
+    materialType: item.material_type ?? "ورق",
+    weight: item.weight_grams != null ? `${item.weight_grams} جرام` : "—",
+    colorsDisplay: formatColors(item.colors),
+    facesDisplay: formatFaces(item.double_face),
+  }
+}
+
+function sortRows(list: PrintingMaterialRow[]): PrintingMaterialRow[] {
+  return [...list].sort((a, b) => {
+    const byName = a.material.localeCompare(b.material, "ar")
+    if (byName !== 0) return byName
+    const aw = a.weight === "—" ? Number.POSITIVE_INFINITY : parseInt(a.weight, 10)
+    const bw = b.weight === "—" ? Number.POSITIVE_INFINITY : parseInt(b.weight, 10)
+    return aw - bw
+  })
 }
 
 export interface PrintingMaterialRow {
@@ -74,6 +104,7 @@ export function PrintingMaterialsManager() {
   const [materialName, setMaterialName] = useState("")
   const [materialType, setMaterialType] = useState("1")
   const [weightGrams, setWeightGrams] = useState<string>("")
+  const [materials, setMaterials] = useState<MaterialApiItem[]>([])
   const [rows, setRows] = useState<PrintingMaterialRow[]>([])
   const [deletingRow, setDeletingRow] = useState<PrintingMaterialRow | null>(null)
   const [loading, setLoading] = useState(true)
@@ -83,28 +114,56 @@ export function PrintingMaterialsManager() {
     let cancelled = false
     productMaterialApi.getAll().then((res) => {
       if (cancelled || !res.success || !res.data) return
-      setRows(
-        (res.data as {
-          id: number
-          name: string
-          material_type?: string | null
-          weight_grams?: number | null
-          colors?: Record<string, boolean> | null
-          double_face?: boolean | null
-        }[]).map((item) => ({
-          id: String(item.id),
-          material: item.name,
-          materialType: item.material_type ?? "ورق",
-          weight: item.weight_grams != null ? `${item.weight_grams} جرام` : "—",
-          colorsDisplay: formatColors(item.colors),
-          facesDisplay: formatFaces(item.double_face),
-        }))
-      )
+      const list = res.data as MaterialApiItem[]
+      setMaterials(list)
+      setRows(sortRows(list.map(toRow)))
     }).finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [])
 
+  const existingNames = useMemo(() => {
+    const seen = new Map<string, string>()
+    for (const m of materials) {
+      const key = m.name.trim().toLowerCase()
+      if (!seen.has(key)) seen.set(key, m.name.trim())
+    }
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, "ar"))
+  }, [materials])
+
+  const nameExists = useMemo(() => {
+    const n = materialName.trim().toLowerCase()
+    if (!n) return false
+    return materials.some((m) => m.name.trim().toLowerCase() === n)
+  }, [materialName, materials])
+
+  const usedWeightsForName = useMemo(() => {
+    const n = materialName.trim().toLowerCase()
+    if (!n) return new Set<number | "null">()
+    const set = new Set<number | "null">()
+    for (const m of materials) {
+      if (m.name.trim().toLowerCase() !== n) continue
+      // When editing, ignore current row so its weight stays selectable
+      if (id && String(m.id) === id) continue
+      set.add(m.weight_grams == null ? "null" : m.weight_grams)
+    }
+    return set
+  }, [materialName, materials, id])
+
   const materialTypeLabel = MATERIAL_TYPES.find((t) => t.value === materialType)?.label ?? ""
+
+  const applyNameChange = (nextName: string) => {
+    setMaterialName(nextName)
+    const key = nextName.trim().toLowerCase()
+    if (!key) return
+    const sibling = [...materials]
+      .reverse()
+      .find((m) => m.name.trim().toLowerCase() === key)
+    if (sibling?.material_type) {
+      const typeValue =
+        MATERIAL_TYPES.find((t) => t.label === sibling.material_type)?.value ?? "1"
+      setMaterialType(typeValue)
+    }
+  }
 
   const payload = () => ({
     name: materialName.trim(),
@@ -116,57 +175,64 @@ export function PrintingMaterialsManager() {
     double_face: true,
   })
 
+  const resetForm = () => {
+    setId("")
+    setMaterialName("")
+    setMaterialType("1")
+    setWeightGrams("")
+  }
+
   const handleAdd = async () => {
     if (!materialName.trim()) {
       if ((window as any).showToast) (window as any).showToast("أدخل اسم الخامه", "error")
       return
     }
+
+    // Adding a weight to an existing material (create path) requires a weight.
+    if (!id && nameExists && !weightGrams.trim()) {
+      if ((window as any).showToast) (window as any).showToast("اختر الوزن لإضافته لهذه الخامة", "error")
+      return
+    }
+
+    const nextWeight = weightGrams.trim() ? parseInt(weightGrams, 10) : null
+    const weightKey: number | "null" = nextWeight == null || Number.isNaN(nextWeight) ? "null" : nextWeight
+    if (usedWeightsForName.has(weightKey)) {
+      if ((window as any).showToast) {
+        (window as any).showToast("هذه الخامة بنفس الوزن موجودة بالفعل", "error")
+      }
+      return
+    }
+
     if (id) {
       const res = await productMaterialApi.update(Number(id), payload())
       if (res.success && res.data) {
-        const d = res.data as { id: number; name: string; material_type?: string | null; weight_grams?: number | null; price?: number | null; colors?: Record<string, boolean> | null; double_face?: boolean | null }
+        const d = res.data as MaterialApiItem
+        setMaterials((prev) => prev.map((m) => (m.id === d.id ? { ...m, ...d } : m)))
         setRows((prev) =>
-          prev.map((r) =>
-            r.id === id
-              ? {
-                  id: String(d.id),
-                  material: d.name,
-                  materialType: d.material_type ?? "ورق",
-                  weight: d.weight_grams != null ? `${d.weight_grams} جرام` : "—",
-                  colorsDisplay: formatColors(d.colors),
-                  facesDisplay: formatFaces(d.double_face),
-                }
-              : r
+          sortRows(
+            prev.map((r) => (r.id === id ? toRow(d) : r))
           )
         )
         if ((window as any).showToast) (window as any).showToast("تم التعديل", "success")
+        resetForm()
       } else {
         if ((window as any).showToast) (window as any).showToast(res.message ?? "خطأ", "error")
       }
-    } else {
-      const res = await productMaterialApi.create(payload())
-      if (res.success && res.data) {
-        const d = res.data as { id: number; name: string; material_type?: string | null; weight_grams?: number | null; price?: number | null; colors?: Record<string, boolean> | null; double_face?: boolean | null }
-        setRows((prev) => [
-          {
-            id: String(d.id),
-            material: d.name,
-            materialType: d.material_type ?? "ورق",
-            weight: d.weight_grams != null ? `${d.weight_grams} جرام` : "—",
-            colorsDisplay: formatColors(d.colors),
-            facesDisplay: formatFaces(d.double_face),
-          },
-          ...prev,
-        ])
-        if ((window as any).showToast) (window as any).showToast("تمت الإضافة", "success")
-      } else {
-        if ((window as any).showToast) (window as any).showToast(res.message ?? "خطأ", "error")
-      }
+      return
     }
-    setId("")
-    setMaterialName("")
-    setMaterialType("1")
-    setWeightGrams("")
+
+    const res = await productMaterialApi.create(payload())
+    if (res.success && res.data) {
+      const d = res.data as MaterialApiItem
+      setMaterials((prev) => [d, ...prev])
+      setRows((prev) => sortRows([toRow(d), ...prev]))
+      if ((window as any).showToast) {
+        (window as any).showToast(nameExists ? "تمت إضافة الوزن" : "تمت الإضافة", "success")
+      }
+      resetForm()
+    } else {
+      if ((window as any).showToast) (window as any).showToast(res.message ?? "خطأ", "error")
+    }
   }
 
   const loadFullDetail = (rowId: string) => {
@@ -195,6 +261,7 @@ export function PrintingMaterialsManager() {
     if (!deletingRow) return
     const res = await productMaterialApi.delete(Number(deletingRow.id))
     if (res.success) {
+      setMaterials((prev) => prev.filter((m) => String(m.id) !== deletingRow.id))
       setRows((prev) => prev.filter((r) => r.id !== deletingRow.id))
       setDeletingRow(null)
       if ((window as any).showToast) (window as any).showToast("تم الحذف", "success")
@@ -202,6 +269,12 @@ export function PrintingMaterialsManager() {
       if ((window as any).showToast) (window as any).showToast(res.message ?? "خطأ", "error")
     }
   }
+
+  const submitLabel = id
+    ? "تحديث"
+    : nameExists
+      ? "إضافة وزن"
+      : "إضافة خامه"
 
   return (
     <div className="space-y-8 max-w-full">
@@ -211,7 +284,7 @@ export function PrintingMaterialsManager() {
           خامات الطباعه
         </h1>
         <p className="text-slate-500 mt-1 text-sm">
-          كتالوج تسعير الطباعة. المقاسات المختارة لكل خامة هي التي تظهر في أمر الشغل. خصم الورق يتم من مقاس الخامة المرتبط بنوع المخزون، وليس من هذه الشاشة مباشرة.
+          كتالوج تسعير الطباعة. يمكن اختيار خامة موجودة وإضافة وزن جديد لها. المقاسات المختارة لكل خامة هي التي تظهر في أمر الشغل.
         </p>
       </div>
 
@@ -224,66 +297,84 @@ export function PrintingMaterialsManager() {
           </CardTitle>
         </CardHeader>
         <CardContent className="p-6 space-y-6">
-          {/* Row 1: اسم الخامه، نوع الخامه، الوزن */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div className="space-y-2">
-              <Label htmlFor="material-name" className="text-sm font-medium text-slate-700">
+              <Label className="text-sm font-medium text-slate-700">
                 اسم الخامه <span className="text-red-500">*</span>
               </Label>
-              <Input
-                id="material-name"
+              <SearchableSelect
+                options={existingNames.map((name) => ({ value: name, label: name }))}
                 value={materialName}
-                onChange={(e) => setMaterialName(e.target.value)}
-                placeholder="مثال: ورق كوشيه"
-                maxLength={100}
-                className="rounded-xl border-slate-200 bg-white focus:ring-2 focus:ring-slate-400/20"
+                onValueChange={applyNameChange}
+                placeholder="اختر خامة أو ابحث لكتابة اسم جديد"
+                searchPlaceholder="ابحث أو اكتب اسم خامة..."
+                allowCustomValue
+                createLabel="خامة جديدة"
+                disabled={loadingDetail}
+                className="rounded-xl"
+              />
+              {!id && nameExists && (
+                <p className="text-xs text-slate-500">
+                  خامة موجودة — اختر وزنًا جديدًا لإضافته
+                </p>
+              )}
+            </div>
+            <div className="space-y-2">
+              <Label className="text-sm font-medium text-slate-700">
+                نوع الخامه
+              </Label>
+              <SearchableSelect
+                options={MATERIAL_TYPES.map((opt) => ({ value: opt.value, label: opt.label }))}
+                value={materialType}
+                onValueChange={setMaterialType}
+                placeholder="اختر النوع"
+                searchPlaceholder="بحث في الأنواع..."
+                className="rounded-xl"
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="material-type" className="text-sm font-medium text-slate-700">
-                نوع الخامه
-              </Label>
-              <Select
-                id="material-type"
-                value={materialType}
-                onChange={(e) => setMaterialType(e.target.value)}
-                className="rounded-xl border-slate-200 bg-white focus:ring-2 focus:ring-slate-400/20"
-              >
-                {MATERIAL_TYPES.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="weight-grams" className="text-sm font-medium text-slate-700">
+              <Label className="text-sm font-medium text-slate-700">
                 الوزن
+                {!id && nameExists ? <span className="text-red-500"> *</span> : null}
               </Label>
-              <Select
-                id="weight-grams"
+              <SearchableSelect
+                options={WEIGHT_OPTIONS.map((opt) => {
+                  const taken = usedWeightsForName.has(parseInt(opt.value, 10))
+                  return {
+                    value: opt.value,
+                    label: opt.label,
+                    disabled: taken,
+                    hint: taken ? "(موجود)" : undefined,
+                  }
+                })}
                 value={weightGrams}
-                onChange={(e) => setWeightGrams(e.target.value)}
-                className="rounded-xl border-slate-200 bg-white focus:ring-2 focus:ring-slate-400/20"
-              >
-                <option value="">— لا وزن —</option>
-                {WEIGHT_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </Select>
+                onValueChange={setWeightGrams}
+                placeholder="اختر الوزن"
+                searchPlaceholder="بحث في الأوزان..."
+                emptyOption={{ value: "", label: "— لا وزن —" }}
+                className="rounded-xl"
+              />
             </div>
           </div>
 
-          <div className="flex justify-end pt-2">
+          <div className="flex justify-end gap-2 pt-2">
+            {id ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={resetForm}
+                className="rounded-xl"
+              >
+                إلغاء
+              </Button>
+            ) : null}
             <Button
               type="button"
               data-tour="add-material-btn"
               onClick={handleAdd}
               className="rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-medium px-6 shadow-lg shadow-slate-800/25"
             >
-              {id ? "تحديث" : "إضافة خامه"}
+              {submitLabel}
             </Button>
           </div>
         </CardContent>
@@ -296,7 +387,7 @@ export function PrintingMaterialsManager() {
         </CardHeader>
         <CardContent className="p-0">
           {loading ? (
-            <div className="py-12 text-center text-slate-500">جاري التحميل...</div>
+            <SectionLoader variant="table" className="py-6" />
           ) : (
             <AdvancedDataTable
               title=""

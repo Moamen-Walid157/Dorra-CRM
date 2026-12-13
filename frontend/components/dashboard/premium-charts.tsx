@@ -1,6 +1,7 @@
 "use client"
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
+import { SectionLoader } from "@/components/ui/section-loader"
 import {
   ChartContainer,
   ChartTooltip,
@@ -108,8 +109,8 @@ export type DistributionChartItem = { name: string; value: number; percentage?: 
 
 function ChartSkeleton() {
   return (
-    <div className="h-[350px] w-full animate-pulse rounded-lg bg-slate-100 flex items-center justify-center">
-      <span className="text-slate-500">جاري التحميل...</span>
+    <div className="h-[350px] w-full rounded-xl bg-gradient-to-br from-slate-50 to-slate-100/80 flex items-center justify-center border border-slate-100">
+      <SectionLoader label="جاري تحميل الرسم" />
     </div>
   )
 }

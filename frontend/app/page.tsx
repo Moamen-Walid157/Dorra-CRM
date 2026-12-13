@@ -33,6 +33,7 @@ import {
   PremiumMachinesStatusChart
 } from "@/components/dashboard/premium-charts"
 import { BrandLoadingScreen } from "@/components/dashboard/intro-overlay"
+import { SectionLoader } from "@/components/ui/section-loader"
 import { ToastContainer } from "@/components/ui/toast"
 import { PermissionProvider, usePermissions } from "@/hooks/use-permissions"
 import { LoginForm } from "@/components/auth/login-form"
@@ -1194,7 +1195,7 @@ function OperationsGeneralSettingsForm({
               </div>
               <div className="space-y-2">
                 {isLoadingRates ? (
-                  <p className="text-slate-500 text-center py-4">جاري التحميل...</p>
+                  <SectionLoader variant="compact" className="py-6" />
                 ) : vatRates.length > 0 ? (
                   vatRates.map((rate) => (
                     <div key={rate.id} className="flex items-center justify-between p-2 bg-slate-50 rounded border border-slate-200">
@@ -1249,7 +1250,7 @@ function OperationsGeneralSettingsForm({
               </div>
               <div className="space-y-2">
                 {isLoadingRates ? (
-                  <p className="text-slate-500 text-center py-4">جاري التحميل...</p>
+                  <SectionLoader variant="compact" className="py-6" />
                 ) : discountRates.length > 0 ? (
                   discountRates.map((rate) => (
                     <div key={rate.id} className="flex items-center justify-between p-2 bg-slate-50 rounded border border-slate-200">
@@ -8643,7 +8644,7 @@ function DashboardContent() {
               </div>
               <div className="mt-4 rounded-lg border border-slate-200 overflow-hidden">
                 {isLoadingEmployeeActions ? (
-                  <div className="flex items-center justify-center py-12 text-slate-500">جاري التحميل...</div>
+                  <SectionLoader variant="table" className="py-8" />
                 ) : employeeActionsInPeriod.length === 0 ? (
                   <div className="flex items-center justify-center py-12 text-slate-500">لا توجد إجراءات في الفترة المحددة</div>
                 ) : (

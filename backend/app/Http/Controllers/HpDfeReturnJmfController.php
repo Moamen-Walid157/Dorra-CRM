@@ -40,6 +40,11 @@ class HpDfeReturnJmfController extends Controller
 
         try {
             $job = $this->audit->handleReturnPayload($body);
+            if ($job !== null) {
+                \App\Support\HpDfeImpressionsSync::afterResponse(
+                    $job->work_order_id ? (int) $job->work_order_id : null
+                );
+            }
             if ($job === null) {
                 Log::warning('HP DFE ReturnJMF: no matching print job', [
                     'snippet' => mb_substr($body, 0, 400),

@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Select } from "@/components/ui/select"
 import { AdvancedDataTable } from "@/components/dashboard/advanced-data-table"
 import { DeleteDialog } from "@/components/dashboard/delete-dialog"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 const CALC_TYPES = [
   { value: "1", label: "بالمتر المربع" },
@@ -295,7 +296,7 @@ export function RollSizesManager() {
       </Card>
 
       {loading ? (
-        <p className="text-slate-500 py-4">جاري التحميل...</p>
+        <SectionLoader variant="compact" className="py-8" />
       ) : (
       <AdvancedDataTable
         title="قائمة الرولات"

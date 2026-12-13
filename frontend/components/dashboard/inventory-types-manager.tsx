@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { inventoryTypesApi, type InventoryTypeItem } from "@/lib/api"
 import { DeleteDialog } from "@/components/dashboard/delete-dialog"
 import { Pencil, Trash2, Plus } from "lucide-react"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 /** إدارة أسماء نوع المخزون (انواع المخزون) — إضافة، تعديل، حذف */
 export function InventoryTypesManager() {
@@ -118,7 +119,7 @@ export function InventoryTypesManager() {
         </CardHeader>
         <CardContent>
           {loading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : rows.length === 0 ? (
             <p className="text-slate-500 py-4">لا توجد أنواع. أضف نوعاً من النموذج أعلاه.</p>
           ) : (

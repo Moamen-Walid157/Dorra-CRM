@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { SectionLoader } from "@/components/ui/section-loader"
 import {
   serviceGroupsApi,
   servicesApi,
@@ -214,7 +215,7 @@ export function ServiceSettingsManager() {
         </CardHeader>
         <CardContent>
           {groupsLoading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : groups.length === 0 ? (
             <p className="text-slate-500 py-4">لا توجد مجموعات. أضف مجموعة أعلاه.</p>
           ) : (

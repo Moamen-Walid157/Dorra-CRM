@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { inventoryTypesApi, type InventoryTypeItem } from "@/lib/api"
+import { SectionLoader } from "@/components/ui/section-loader"
 
 /**
  * Displays محتويات المخازن: fetches and lists انواع المخزون (inventory types).
@@ -31,7 +32,7 @@ export function StoreContentsList() {
         </CardHeader>
         <CardContent>
           {loading ? (
-            <p className="text-slate-500 py-4">جاري التحميل...</p>
+            <SectionLoader variant="compact" className="py-8" />
           ) : items.length === 0 ? (
             <p className="text-slate-500 py-4">لا توجد أنواع. أضف أنواعاً من تبويب &quot;انواع المخزون&quot;.</p>
           ) : (

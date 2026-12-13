@@ -1,5 +1,6 @@
 "use client"
 
+import { SectionLoader } from "@/components/ui/section-loader"
 import { useState, useEffect } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -253,9 +254,7 @@ export function SlovanPricingTab() {
                 النوع
               </Label>
               {loadingOptions ? (
-                <div className="h-10 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-400 text-sm">
-                  جاري التحميل...
-                </div>
+                <SectionLoader variant="field" />
               ) : (
                 <Select
                   id="slovan-type"
@@ -278,9 +277,7 @@ export function SlovanPricingTab() {
                 المقاس
               </Label>
               {loadingOptions ? (
-                <div className="h-10 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-400 text-sm">
-                  جاري التحميل...
-                </div>
+                <SectionLoader variant="field" />
               ) : (
                 <Select
                   id="slovan-size"
@@ -343,7 +340,7 @@ export function SlovanPricingTab() {
         </CardHeader>
         <CardContent className="p-0">
           {loadingRows ? (
-            <div className="py-12 text-center text-slate-500">جاري التحميل...</div>
+            <SectionLoader variant="table" className="py-6" />
           ) : (
             <AdvancedDataTable
               title=""
