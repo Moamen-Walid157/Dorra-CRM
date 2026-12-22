@@ -12,6 +12,9 @@ class CashierPrintController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
         if ($denied = $this->denyUnlessManager($request)) {
             return $denied;
         }
@@ -30,6 +33,9 @@ class CashierPrintController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
         if ($denied = $this->denyUnlessManager($request)) {
             return $denied;
         }
@@ -60,6 +66,9 @@ class CashierPrintController extends Controller
 
     public function refreshPairing(Request $request, CashierPrintAgent $agent): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
         if ($denied = $this->denyUnlessManager($request)) {
             return $denied;
         }
@@ -83,6 +92,9 @@ class CashierPrintController extends Controller
 
     public function destroy(Request $request, CashierPrintAgent $agent): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
         if ($denied = $this->denyUnlessManager($request)) {
             return $denied;
         }
@@ -97,6 +109,9 @@ class CashierPrintController extends Controller
 
     public function storePrinter(Request $request, CashierPrintAgent $agent): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
         if ($denied = $this->denyUnlessManager($request)) {
             return $denied;
         }
@@ -144,6 +159,9 @@ class CashierPrintController extends Controller
 
     public function setDefaultPrinter(Request $request, CashierPrinter $printer): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
         if ($denied = $this->denyUnlessManager($request)) {
             return $denied;
         }
@@ -161,6 +179,9 @@ class CashierPrintController extends Controller
 
     public function probePrinter(Request $request, CashierPrinter $printer): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
         if ($denied = $this->denyUnlessManager($request)) {
             return $denied;
         }
@@ -175,6 +196,9 @@ class CashierPrintController extends Controller
 
     public function destroyPrinter(Request $request, CashierPrinter $printer): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
         if ($denied = $this->denyUnlessManager($request)) {
             return $denied;
         }
@@ -247,6 +271,10 @@ PS;
 
     public function pair(Request $request): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
+
         $validated = $request->validate([
             'pairing_token' => 'required|string|max:80',
             'hostname' => 'nullable|string|max:120',
@@ -280,6 +308,10 @@ PS;
 
     public function heartbeat(Request $request): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
+
         $agent = $this->agentFromRequest($request);
         if (! $agent) {
             return response()->json(['success' => false, 'message' => 'وكيل غير مصرح'], 401);
@@ -318,6 +350,10 @@ PS;
 
     public function reportProbe(Request $request, CashierPrinter $printer): JsonResponse
     {
+        if ($missing = $this->missingTablesResponse()) {
+            return $missing;
+        }
+
         $agent = $this->agentFromRequest($request);
         if (! $agent || $printer->cashier_print_agent_id !== $agent->id) {
             return response()->json(['success' => false, 'message' => 'وكيل غير مصرح'], 401);
@@ -400,6 +436,19 @@ PS;
         }
 
         return response()->json(['success' => false, 'message' => 'غير مصرح'], 403);
+    }
+
+    private function missingTablesResponse(): ?JsonResponse
+    {
+        if (\Illuminate\Support\Facades\Schema::hasTable('cashier_print_agents')
+            && \Illuminate\Support\Facades\Schema::hasTable('cashier_printers')) {
+            return null;
+        }
+
+        return response()->json([
+            'success' => false,
+            'message' => 'جداول طباعة الكاشير غير موجودة — نفّذ php artisan migrate',
+        ], 503);
     }
 
     private function isPrivateIpv4(string $ip): bool

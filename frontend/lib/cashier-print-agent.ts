@@ -9,6 +9,8 @@ export async function printCashierReceiptHtml(htmlDocument: string, printerId?: 
   }
 
   let response: Response
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 20000)
   try {
     response = await fetch(`${LOCAL_AGENT_URL}/print`, {
       method: "POST",
@@ -17,9 +19,12 @@ export async function printCashierReceiptHtml(htmlDocument: string, printerId?: 
         png_base64: raster.base64,
         ...(printerId ? { printer_id: printerId } : {}),
       }),
+      signal: controller.signal,
     })
   } catch {
     throw new Error("وكيل طباعة الكاشير غير متصل على هذا الجهاز")
+  } finally {
+    window.clearTimeout(timeout)
   }
 
   let payload: { success?: boolean; message?: string } = {}
@@ -30,7 +35,10 @@ export async function printCashierReceiptHtml(htmlDocument: string, printerId?: 
   }
 
   if (!response.ok || payload.success === false) {
-    throw new Error(payload.message || "تعذر إرسال الإيصال إلى طابعة الكاشير")
+    const detail = (payload.message || "").trim()
+    throw new Error(detail && !/^HTTP\s*500/i.test(detail) && detail !== "Internal Server Error"
+      ? detail
+      : "تعذر إرسال الإيصال إلى طابعة الكاشير")
   }
 }
 

@@ -1362,17 +1362,21 @@ export default function NewWorkOrderPage() {
             /* keep create payload */
           }
         }
-        if (execData.execution_barcode_start && execData.execution_barcode_done) {
-          await printExecutionBarcodes({
-            invoice_number: execData.invoice_number,
-            barcode_start: execData.execution_barcode_start,
-            barcode_done: execData.execution_barcode_done,
-          })
-        } else if (execData.item_barcodes && execData.item_barcodes.length > 0) {
-          const firstStepBars = execData.item_barcodes.filter(
-            (b) => !b.item_status || b.item_status === "pending"
-          )
-          if (firstStepBars.length > 0) await printItemBarcodes(firstStepBars)
+        try {
+          if (execData.execution_barcode_start && execData.execution_barcode_done) {
+            await printExecutionBarcodes({
+              invoice_number: execData.invoice_number,
+              barcode_start: execData.execution_barcode_start,
+              barcode_done: execData.execution_barcode_done,
+            })
+          } else if (execData.item_barcodes && execData.item_barcodes.length > 0) {
+            const firstStepBars = execData.item_barcodes.filter(
+              (b) => !b.item_status || b.item_status === "pending"
+            )
+            if (firstStepBars.length > 0) await printItemBarcodes(firstStepBars)
+          }
+        } catch {
+          showAppToast("تم حفظ الفاتورة — تعذر طباعة باركود التنفيذ", "warning")
         }
         const startedOk =
           (execData.execution_status ?? "not_started") !== "not_started" ||
@@ -1410,7 +1414,12 @@ export default function NewWorkOrderPage() {
         try {
           const detail = await workOrderApi.get(createdId)
           const order = detail.success && detail.data ? detail.data : res.data
-          await printWorkOrderReceiptWithCashier(order)
+          await Promise.race([
+            printWorkOrderReceiptWithCashier(order),
+            new Promise<never>((_, reject) => {
+              window.setTimeout(() => reject(new Error("receipt-print-timeout")), 25000)
+            }),
+          ])
         } catch {
           showAppToast("تم الحفظ — تعذر طباعة إيصال العميل", "warning")
         } finally {

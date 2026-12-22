@@ -453,13 +453,20 @@ class WorkOrderController extends Controller
                 $this->workOrderInventoryService->reserveAll($workOrder, $itemsFromPayload, true);
             } catch (ValidationException $e) {
                 $inventoryWarning = 'تم حفظ الفاتورة لكن تعذّر إنشاء بنود الإنتاج: '.collect($e->errors())->flatten()->first();
+            } catch (\Throwable $e) {
+                report($e);
+                $inventoryWarning = 'تم حفظ الفاتورة لكن تعذّر إنشاء بنود الإنتاج: '.$e->getMessage();
             }
         }
 
         // مراحل الانتاج: من أقسام الفاتورة تلقائياً (بدون زر يدوي)
-        $this->syncProductionStagesFromSections($workOrder);
+        try {
+            $this->syncProductionStagesFromSections($workOrder);
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
-        $workOrder = $workOrder->fresh();
+        $workOrder = $workOrder->fresh() ?? $workOrder;
         $workOrder->load(['client:id,code,name,email,phone,mobile,company,address,commerce_type,balance', 'creator:id,name,email']);
 
         $this->queueWorkOrderSubmittedClientEmail($workOrder);
@@ -488,10 +495,28 @@ class WorkOrderController extends Controller
             $message = $executionWarning;
         }
 
+        try {
+            $formatted = $this->formatWorkOrder($workOrder->fresh() ?? $workOrder);
+        } catch (\Throwable $e) {
+            report($e);
+            $formatted = [
+                'id' => $workOrder->id,
+                'invoice_number' => $workOrder->invoice_number,
+                'status' => $workOrder->status,
+                'execution_status' => $workOrder->execution_status ?? 'not_started',
+                'execution_barcode_start' => $workOrder->execution_barcode_start,
+                'execution_barcode_done' => $workOrder->execution_barcode_done,
+                'client_id' => $workOrder->client_id,
+                'sections' => $workOrder->sections,
+                'total' => $workOrder->total,
+            ];
+            $message = 'تم حفظ الفاتورة بنجاح';
+        }
+
         return response()->json([
             'success' => true,
             'message' => $message,
-            'data' => $this->formatWorkOrder($workOrder->fresh()),
+            'data' => $formatted,
         ], 201);
     }
 

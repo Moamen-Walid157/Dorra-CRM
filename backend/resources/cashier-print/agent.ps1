@@ -252,7 +252,7 @@ try {
     } catch {
       Write-AgentLog ("Request failed: " + $_.Exception.Message)
       try {
-        Write-JsonResponse $context 500 @{ success = $false; message = $_.Exception.Message }
+        Write-JsonResponse $context 422 @{ success = $false; message = $_.Exception.Message }
       } catch {}
     }
   }

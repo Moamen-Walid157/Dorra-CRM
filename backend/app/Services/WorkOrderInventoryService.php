@@ -368,9 +368,20 @@ class WorkOrderInventoryService
             ? (int) $itemData['machine_id']
             : null;
 
-        $stepNames    = array_values(array_filter($itemData['process_steps'] ?? []));
-        $processSteps = array_map(function (string $stepName, int $i) {
-            return [
+        $stepNames = [];
+        foreach ((array) ($itemData['process_steps'] ?? []) as $step) {
+            if (is_array($step)) {
+                $stepName = trim((string) ($step['name'] ?? $step['title'] ?? ''));
+            } else {
+                $stepName = trim((string) $step);
+            }
+            if ($stepName !== '') {
+                $stepNames[] = $stepName;
+            }
+        }
+        $processSteps = [];
+        foreach ($stepNames as $i => $stepName) {
+            $processSteps[] = [
                 'id'           => 'step_' . ($i + 1),
                 'name'         => $stepName,
                 'order'        => $i + 1,
@@ -378,7 +389,7 @@ class WorkOrderInventoryService
                 'completed_at' => null,
                 'completed_by' => null,
             ];
-        }, $stepNames, array_keys($stepNames));
+        }
 
         return [
             'work_order_id'    => $workOrderId,
