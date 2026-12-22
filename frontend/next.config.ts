@@ -14,6 +14,12 @@ for (const fileName of ["pdf.mjs", "pdf.worker.min.mjs"]) {
 }
 
 const nextConfig: NextConfig = {
+  experimental: {
+    // Work-order PDFs go through the /backend rewrite and can be up to 2GB.
+    proxyClientMaxBodySize: "2048mb",
+    // Default proxy timeout is 30s, which drops large PDF uploads and DFE submits.
+    proxyTimeout: 30 * 60 * 1000,
+  },
   images: {
     remotePatterns: [
       {

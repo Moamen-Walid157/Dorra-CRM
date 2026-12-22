@@ -106,12 +106,18 @@ ${itemsHtml}
  * If QZ is not configured on the server, falls back to the system print dialog via a hidden iframe.
  * If QZ is configured but printing fails, the browser dialog is skipped unless NEXT_PUBLIC_QZ_BROWSER_FALLBACK=1.
  */
-export async function printItemBarcodes(items: ItemBarcodePrintData[]): Promise<void> {
+export async function printItemBarcodes(
+  items: ItemBarcodePrintData[],
+  options?: { allowBrowserFallback?: boolean }
+): Promise<void> {
   const printable = items.filter((item) => item.barcode_done)
   if (!printable.length || typeof document === "undefined") return
 
   const html = buildItemBarcodesDocumentHtml(printable)
-  await printHtmlAuto(html, { jobName: "Dorra — barcodes" })
+  await printHtmlAuto(html, {
+    jobName: "Dorra — barcodes",
+    allowBrowserFallback: options?.allowBrowserFallback,
+  })
 }
 
 /** One sticker for the whole work order. Scanned after each stage is finished. */
@@ -154,11 +160,17 @@ ${sheet}
 </html>`
 }
 
-export async function printExecutionBarcodes(data: ExecutionBarcodePrintData): Promise<void> {
+export async function printExecutionBarcodes(
+  data: ExecutionBarcodePrintData,
+  options?: { allowBrowserFallback?: boolean }
+): Promise<void> {
   if (!data.barcode_done || typeof document === "undefined") return
 
   const html = buildExecutionBarcodesDocumentHtml(data)
-  await printHtmlAuto(html, { jobName: "Dorra — execution barcodes" })
+  await printHtmlAuto(html, {
+    jobName: "Dorra — execution barcodes",
+    allowBrowserFallback: options?.allowBrowserFallback,
+  })
 }
 
 function buildDeliveryHandoffDocumentHtml(data: {

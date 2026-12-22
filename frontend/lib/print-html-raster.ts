@@ -169,6 +169,88 @@ export async function renderPrintHtmlToPng(htmlDocument: string): Promise<Raster
   }
 }
 
+/**
+ * Rasterize a cashier receipt only. Fixed thermal width, white page, and the
+ * `.receipt` slip — no QZ wide-canvas pass and no browser print dialog.
+ */
+export async function renderCashierReceiptToPng(htmlDocument: string): Promise<RasterizedPrintPng | null> {
+  if (typeof document === "undefined") return null
+
+  const prepared = injectArabicPrintSupport(htmlDocument)
+  const layoutW = resolveRasterMaxWidthPx()
+  const iframe = document.createElement("iframe")
+  iframe.setAttribute("title", "dorra-cashier-receipt-raster")
+  iframe.style.cssText = `position:fixed;left:-12000px;top:0;width:${layoutW}px;border:0;opacity:0;pointer-events:none`
+  document.body.appendChild(iframe)
+
+  const doc = iframe.contentDocument
+  if (!doc) {
+    iframe.remove()
+    return null
+  }
+
+  doc.open()
+  doc.write(prepared)
+  doc.close()
+
+  try {
+    if (doc.fonts && doc.fonts.ready) {
+      await doc.fonts.ready.catch(() => {})
+    }
+    const images = [...doc.images]
+    await Promise.all(
+      images.map(
+        (img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => {
+                img.onload = () => resolve()
+                img.onerror = () => resolve()
+              })
+      )
+    )
+    await new Promise<void>((r) => setTimeout(() => r(), 180))
+
+    const receipt = (doc.querySelector(".receipt") as HTMLElement | null) ?? doc.body
+    const contentH = Math.min(
+      12000,
+      Math.max(receipt.scrollHeight, receipt.offsetHeight, receipt.getBoundingClientRect().height, 1) + 8
+    )
+    iframe.style.height = `${contentH}px`
+
+    const html2canvas = (await import("html2canvas")).default
+    const canvas = await html2canvas(receipt, {
+      scale: 2,
+      useCORS: true,
+      allowTaint: true,
+      backgroundColor: "#ffffff",
+      logging: false,
+      width: layoutW,
+      height: contentH,
+      windowWidth: layoutW,
+      windowHeight: contentH,
+      foreignObjectRendering: false,
+      imageTimeout: 15000,
+    })
+
+    const dataUrl = canvas.toDataURL("image/png")
+    const parts = dataUrl.split(",")
+    const b64 = parts.length >= 2 ? parts[1]! : null
+    if (!b64) return null
+    return {
+      base64: b64,
+      canvasWidthPx: canvas.width,
+      canvasHeightPx: canvas.height,
+      scale: 2,
+    }
+  } catch (e) {
+    console.warn("[Dorra] renderCashierReceiptToPng failed:", e)
+    return null
+  } finally {
+    iframe.remove()
+  }
+}
+
 /** Page height in mm for QZ `size.height` — maps raster width to paper width. */
 export function rasterHeightMm(r: RasterizedPrintPng, paperWidthMm: number): number {
   const cssW = r.canvasWidthPx / r.scale

@@ -101,6 +101,8 @@ function configureQzSecurity(
 export interface PrintHtmlWithQzOptions {
   /** Shown in the OS print queue / QZ job list */
   jobName?: string
+  /** When false, a QZ miss does not open the browser print dialog. Default true. */
+  allowBrowserFallback?: boolean
 }
 
 function useLegacyQzHtml(): boolean {
@@ -393,10 +395,12 @@ export async function printHtmlAuto(
 
   const outcome = await printHtmlWithQzTray(htmlDocument, options)
   if (outcome.kind === "printed") return
+  const allowBrowserFallback = options?.allowBrowserFallback !== false
   if (outcome.kind === "failed") {
     notifyQzPrintFailed(outcome.error)
-    if (!browserFallbackAfterQzFailure()) return
+    if (!allowBrowserFallback || !browserFallbackAfterQzFailure()) return
   }
+  if (!allowBrowserFallback) return
   // QZ skipped or failed with fallback: browser prints with correct Arabic shaping
   printHtmlViaBrowserIframe(htmlDocument)
 }

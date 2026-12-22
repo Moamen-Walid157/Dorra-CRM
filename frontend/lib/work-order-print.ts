@@ -304,7 +304,7 @@ function receiptBarcodeSvgFragment(value: string): string {
 }
 
 /** Full receipt HTML (no scripts). Printing: use printHtmlAuto → QZ sends silently when configured; browser iframe fallback still opens the OS print dialog. */
-function buildCashierReceiptPrintHtml(order: WorkOrder, company: ReceiptCompanyInfo): string {
+function buildCashierReceiptPrintHtml(order: WorkOrder, company: ReceiptCompanyInfo, logoSrc: string): string {
   const dateObj = new Date(order.created_at ?? Date.now())
   const dateStr = dateObj.toLocaleDateString("en-GB", {
     day: "2-digit",
@@ -395,8 +395,6 @@ function buildCashierReceiptPrintHtml(order: WorkOrder, company: ReceiptCompanyI
   const addrLinesHtml =
     line2 !== "" ? `<p>${escHtml(line1)}</p><p>${escHtml(line2)}</p>` : `<p>${escHtml(line1)}</p>`
 
-  const logoSrc = DEFAULT_LOGO_DATA_URL
-
   const barcodeBlock =
     barcodeValue.trim() !== ""
       ? `
@@ -417,12 +415,9 @@ function buildCashierReceiptPrintHtml(order: WorkOrder, company: ReceiptCompanyI
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
     body {
-      background: #f0f0f0;
-      display: flex;
-      justify-content: center;
-      align-items: flex-start;
-      min-height: 100vh;
-      padding: 24px 0;
+      background: #ffffff;
+      margin: 0;
+      padding: 0;
       font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
     }
 
@@ -430,9 +425,8 @@ function buildCashierReceiptPrintHtml(order: WorkOrder, company: ReceiptCompanyI
       background: #ffffff;
       width: ${w}px;
       max-width: 100%;
-      padding: 28px 28px 32px;
-      border-radius: 4px;
-      box-shadow: 0 2px 12px rgba(0,0,0,0.12);
+      padding: 10px 8px 16px;
+      margin: 0 auto;
     }
 
     .logo-wrap {
@@ -678,7 +672,8 @@ function buildCashierReceiptPrintHtml(order: WorkOrder, company: ReceiptCompanyI
 
 async function printCashierReceiptInternal(order: WorkOrder, company: ReceiptCompanyInfo): Promise<void> {
   const resolved = await resolveReceiptServiceLabels(order)
-  const html = buildCashierReceiptPrintHtml(resolved, company)
+  const logoSrc = await resolveLogoUrl(brandLogoAbsoluteUrl())
+  const html = buildCashierReceiptPrintHtml(resolved, company, logoSrc)
   await printCashierReceiptHtml(html)
 }
 

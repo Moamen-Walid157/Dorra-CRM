@@ -1,9 +1,9 @@
-import { renderPrintHtmlToPng } from "@/lib/print-html-raster"
+import { renderCashierReceiptToPng } from "@/lib/print-html-raster"
 
 const LOCAL_AGENT_URL = "http://127.0.0.1:17891"
 
 export async function printCashierReceiptHtml(htmlDocument: string, printerId?: number): Promise<void> {
-  const raster = await renderPrintHtmlToPng(htmlDocument)
+  const raster = await renderCashierReceiptToPng(htmlDocument)
   if (!raster) {
     throw new Error("تعذر تجهيز صورة إيصال الكاشير")
   }

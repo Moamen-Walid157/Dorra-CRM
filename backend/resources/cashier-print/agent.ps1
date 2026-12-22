@@ -84,11 +84,45 @@ function Get-PrinterById($Id) {
   return $printers | Where-Object { [int]$_.id -eq [int]$Id } | Select-Object -First 1
 }
 
-function Convert-PngToEscPos([string]$Base64, [int]$PaperWidthMm) {
+function Get-PrinterIdentity([string]$Ip, [int]$Port) {
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $async = $client.BeginConnect($Ip, $Port, $null, $null)
+    if (-not $async.AsyncWaitHandle.WaitOne(2000, $false)) { return '' }
+    $client.EndConnect($async)
+    $stream = $client.GetStream()
+    $stream.ReadTimeout = 800
+    $cmd = [byte[]](0x1D, 0x49, 0x43)
+    $stream.Write($cmd, 0, $cmd.Length)
+    $stream.Flush()
+    Start-Sleep -Milliseconds 220
+    $buffer = New-Object byte[] 64
+    try {
+      $read = $stream.Read($buffer, 0, $buffer.Length)
+      if ($read -gt 0) {
+        return ([System.Text.Encoding]::ASCII.GetString($buffer, 0, $read)).Trim([char]0)
+      }
+    } catch {}
+    return ''
+  } catch {
+    return ''
+  } finally {
+    $client.Close()
+  }
+}
+
+function Resolve-PrintWidthDots([int]$PaperWidthMm, [string]$Model) {
+  if ($PaperWidthMm -le 58) { return 384 }
+  # Epson TM-T88III and close clones print 512 dots. 576-dot jobs can desync and print an error slip.
+  if ($Model -match 'TM-T88') { return 512 }
+  return 576
+}
+
+function Convert-PngToEscPos([string]$Base64, [int]$WidthDots) {
   $bytes = [Convert]::FromBase64String($Base64)
   $inputStream = New-Object System.IO.MemoryStream(,$bytes)
   $source = [System.Drawing.Bitmap]::FromStream($inputStream)
-  $widthDots = if ($PaperWidthMm -le 58) { 384 } else { 576 }
+  $widthDots = [Math]::Max(8, $WidthDots)
   $heightDots = [Math]::Max(1, [int][Math]::Round($source.Height * ($widthDots / [Math]::Max(1, $source.Width))))
   $bitmap = New-Object System.Drawing.Bitmap $widthDots, $heightDots
   $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
@@ -98,6 +132,13 @@ function Convert-PngToEscPos([string]$Base64, [int]$PaperWidthMm) {
   $graphics.Dispose()
   $source.Dispose()
   $inputStream.Dispose()
+
+  $rect = New-Object System.Drawing.Rectangle 0, 0, $bitmap.Width, $bitmap.Height
+  $data = $bitmap.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $stride = $data.Stride
+  $pixels = New-Object byte[] ($stride * $bitmap.Height)
+  [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $pixels, 0, $pixels.Length)
+  $bitmap.UnlockBits($data)
 
   $widthBytes = [int][Math]::Ceiling($widthDots / 8)
   $output = New-Object System.Collections.Generic.List[byte]
@@ -113,13 +154,14 @@ function Convert-PngToEscPos([string]$Base64, [int]$PaperWidthMm) {
     $output.Add([byte](($chunk -shr 8) -band 0xFF))
 
     for ($y = 0; $y -lt $chunk; $y++) {
+      $rowOffset = ($row + $y) * $stride
       for ($xb = 0; $xb -lt $widthBytes; $xb++) {
         $value = 0
         for ($bit = 0; $bit -lt 8; $bit++) {
           $x = ($xb * 8) + $bit
           if ($x -ge $widthDots) { continue }
-          $color = $bitmap.GetPixel($x, $row + $y)
-          $luma = [int](($color.R * 0.3) + ($color.G * 0.59) + ($color.B * 0.11))
+          $i = $rowOffset + ($x * 4)
+          $luma = [int](($pixels[$i + 2] * 0.3) + ($pixels[$i + 1] * 0.59) + ($pixels[$i] * 0.11))
           if ($luma -lt 170) {
             $value = $value -bor (0x80 -shr $bit)
           }
@@ -242,8 +284,14 @@ try {
         $printer = if ($body.printer_id) { Get-PrinterById $body.printer_id } else { Get-DefaultPrinter }
         if (-not $printer) { throw 'No cashier printer is configured' }
         if (-not $body.png_base64) { throw 'Missing receipt image' }
-        $payload = Convert-PngToEscPos ([string]$body.png_base64) ([int]$printer.paper_width_mm)
+        if (-not (Test-PrinterPort ([string]$printer.ip) ([int]$printer.port))) {
+          throw "Printer $($printer.ip):$($printer.port) did not accept the connection"
+        }
+        $model = Get-PrinterIdentity ([string]$printer.ip) ([int]$printer.port)
+        $widthDots = Resolve-PrintWidthDots ([int]$printer.paper_width_mm) $model
+        $payload = Convert-PngToEscPos ([string]$body.png_base64) $widthDots
         Send-ToPrinter ([string]$printer.ip) ([int]$printer.port) $payload
+        Write-AgentLog ("Printed receipt on " + $printer.ip + " model=" + $model + " width=" + $widthDots)
         Write-JsonResponse $context 200 @{ success = $true; printer = $printer.name; ip = $printer.ip }
         continue
       }

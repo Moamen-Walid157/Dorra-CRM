@@ -1362,22 +1362,6 @@ export default function NewWorkOrderPage() {
             /* keep create payload */
           }
         }
-        try {
-          if (execData.execution_barcode_start && execData.execution_barcode_done) {
-            await printExecutionBarcodes({
-              invoice_number: execData.invoice_number,
-              barcode_start: execData.execution_barcode_start,
-              barcode_done: execData.execution_barcode_done,
-            })
-          } else if (execData.item_barcodes && execData.item_barcodes.length > 0) {
-            const firstStepBars = execData.item_barcodes.filter(
-              (b) => !b.item_status || b.item_status === "pending"
-            )
-            if (firstStepBars.length > 0) await printItemBarcodes(firstStepBars)
-          }
-        } catch {
-          showAppToast("تم حفظ الفاتورة — تعذر طباعة باركود التنفيذ", "warning")
-        }
         const startedOk =
           (execData.execution_status ?? "not_started") !== "not_started" ||
           Boolean(execData.execution_barcode_start)
@@ -1387,6 +1371,44 @@ export default function NewWorkOrderPage() {
             : "تم حفظ الفاتورة — تعذر بدء التنفيذ التلقائي",
           startedOk ? "success" : "warning"
         )
+
+        // Cashier receipt uses only the local print agent. Barcode jobs stay on QZ
+        // and must not open the browser dialog, which can hit the same receipt printer.
+        if (completedSave) {
+          try {
+            const detail = await workOrderApi.get(createdId)
+            const order = detail.success && detail.data ? detail.data : res.data
+            await Promise.race([
+              printWorkOrderReceiptWithCashier(order),
+              new Promise<never>((_, reject) => {
+                window.setTimeout(() => reject(new Error("receipt-print-timeout")), 25000)
+              }),
+            ])
+          } catch {
+            showAppToast("تم الحفظ — تعذر طباعة إيصال العميل", "warning")
+          } finally {
+            setReceiptPrinting(false)
+          }
+        }
+
+        try {
+          if (execData.execution_barcode_start && execData.execution_barcode_done) {
+            await printExecutionBarcodes({
+              invoice_number: execData.invoice_number,
+              barcode_start: execData.execution_barcode_start,
+              barcode_done: execData.execution_barcode_done,
+            }, { allowBrowserFallback: false })
+          } else if (execData.item_barcodes && execData.item_barcodes.length > 0) {
+            const firstStepBars = execData.item_barcodes.filter(
+              (b) => !b.item_status || b.item_status === "pending"
+            )
+            if (firstStepBars.length > 0) {
+              await printItemBarcodes(firstStepBars, { allowBrowserFallback: false })
+            }
+          }
+        } catch {
+          showAppToast("تم حفظ الفاتورة — تعذر طباعة باركود التنفيذ", "warning")
+        }
       } else if (createdStatus === "pending") {
         showAppToast("تم حفظ الفاتورة — في انتظار اعتماد المحاسب", "success")
       }
@@ -1411,20 +1433,6 @@ export default function NewWorkOrderPage() {
         localStorage.setItem("lastActiveNestedSubtab", "invoice-history")
       }
       if (completedSave) {
-        try {
-          const detail = await workOrderApi.get(createdId)
-          const order = detail.success && detail.data ? detail.data : res.data
-          await Promise.race([
-            printWorkOrderReceiptWithCashier(order),
-            new Promise<never>((_, reject) => {
-              window.setTimeout(() => reject(new Error("receipt-print-timeout")), 25000)
-            }),
-          ])
-        } catch {
-          showAppToast("تم الحفظ — تعذر طباعة إيصال العميل", "warning")
-        } finally {
-          setReceiptPrinting(false)
-        }
         const remaining = 1800 - (Date.now() - successShownAt)
         if (remaining > 0) await new Promise((resolve) => window.setTimeout(resolve, remaining))
         router.push("/operations/work-orders/invoice-history")
