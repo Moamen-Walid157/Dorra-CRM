@@ -1378,6 +1378,7 @@ export default function NewWorkOrderPage() {
       setSaveProgressLabel("جاري رفع الملف")
     }
     let res: Awaited<ReturnType<typeof workOrderApi.create>>
+    let serverWaitTimer: number | null = null
     try {
       res = firstPdf
         ? await workOrderApi.createWithPdf((() => {
@@ -1390,6 +1391,13 @@ export default function NewWorkOrderPage() {
             setSaveProgressLabel(
               uploadPct >= 100 ? "جاري معالجة الحفظ على السيرفر" : `جاري رفع الملف (${uploadPct}%)`
             )
+            if (uploadPct >= 100 && serverWaitTimer == null) {
+              const startedAt = Date.now()
+              serverWaitTimer = window.setInterval(() => {
+                const extra = Math.min(5, Math.floor((Date.now() - startedAt) / 1000))
+                setSaveProgressPercent((prev) => Math.max(prev, 32 + extra))
+              }, 1000)
+            }
           })
         : await workOrderApi.create(payload)
     } catch (error) {
@@ -1399,6 +1407,8 @@ export default function NewWorkOrderPage() {
       setSaveError(shown)
       showAppToast(shown, "error")
       return
+    } finally {
+      if (serverWaitTimer != null) window.clearInterval(serverWaitTimer)
     }
     if (res.success && res.data) {
       setStockError(null)

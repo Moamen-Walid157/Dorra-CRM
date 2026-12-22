@@ -4,6 +4,13 @@ import { invalidateQzSigningCache } from "@/lib/qz-tray-print"
 
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || '/backend/api'
 
+/** Multipart uploads go straight to Laravel so the Next rewrite cannot stall after the browser finishes sending. */
+function resolveFormUploadUrl(baseURL: string, endpoint: string): string {
+  if (typeof window === 'undefined') return `${baseURL}${endpoint}`
+  if (/^https?:\/\//i.test(baseURL)) return `${baseURL}${endpoint}`
+  return `${window.location.protocol}//${window.location.hostname}:8000/api${endpoint}`
+}
+
 /**
  * Base URL for `fetch()` from the browser when `NEXT_PUBLIC_API_URL` is relative (e.g. `/backend/api`).
  * Must match `ApiClient` so public routes go through the same Next rewrite to Laravel.
@@ -140,7 +147,7 @@ class ApiClient {
     formData: FormData,
     onProgress?: (percent: number) => void
   ): Promise<ApiResponse<T>> {
-    const url = `${this.baseURL}${endpoint}`
+    const url = resolveFormUploadUrl(this.baseURL, endpoint)
     const headers: Record<string, string> = {
       'Accept': 'application/json',
     }
@@ -181,10 +188,12 @@ class ApiClient {
         const xhr = new XMLHttpRequest()
         xhr.open('POST', url)
         Object.entries(headers).forEach(([key, value]) => xhr.setRequestHeader(key, value))
+        xhr.timeout = 10 * 60 * 1000
         xhr.upload.onprogress = (event) => {
           if (!event.lengthComputable || event.total <= 0) return
           onProgress(Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100))))
         }
+        xhr.upload.onload = () => onProgress(100)
         xhr.onload = () => {
           if (xhr.status === 401 && typeof window !== 'undefined') {
             localStorage.removeItem('auth_token')
@@ -195,6 +204,9 @@ class ApiClient {
         }
         xhr.onerror = () => {
           resolve({ success: false, message: 'Network error occurred' })
+        }
+        xhr.ontimeout = () => {
+          resolve({ success: false, message: 'انتهت مهلة حفظ أمر الشغل — السيرفر لم يرد' })
         }
         xhr.send(formData)
       })

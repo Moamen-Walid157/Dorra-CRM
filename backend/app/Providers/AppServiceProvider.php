@@ -23,6 +23,13 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        foreach (['framework/sessions', 'framework/cache', 'framework/views', 'logs'] as $dir) {
+            $path = storage_path($dir);
+            if (! is_dir($path)) {
+                @mkdir($path, 0775, true);
+            }
+        }
+
         FinanceInvoice::updated(function (FinanceInvoice $invoice) {
             if ($invoice->wasChanged('status') && $invoice->status === 'cancelled' && Schema::hasTable('finance_receipt_allocations')) {
                 app(SettlementService::class)->releaseDocument('finance_invoice', $invoice->id);

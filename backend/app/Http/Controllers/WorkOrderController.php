@@ -522,21 +522,25 @@ class WorkOrderController extends Controller
 
     private function queueWorkOrderSubmittedClientEmail(WorkOrder $workOrder): void
     {
-        $workOrder->loadMissing('client');
-        $email = trim((string) ($workOrder->client?->email ?? ''));
-
-        if ($email === '' || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            return;
-        }
-
-        try {
-            Mail::to($email)->queue(new WorkOrderSubmittedMail($workOrder));
-        } catch (\Throwable $e) {
-            Log::warning('Work order submitted client email failed', [
-                'work_order_id' => $workOrder->id,
-                'message'       => $e->getMessage(),
-            ]);
-        }
+        $workOrderId = (int) $workOrder->id;
+        dispatch(function () use ($workOrderId) {
+            $fresh = WorkOrder::with('client')->find($workOrderId);
+            if (! $fresh) {
+                return;
+            }
+            $email = trim((string) ($fresh->client?->email ?? ''));
+            if ($email === '' || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                return;
+            }
+            try {
+                Mail::to($email)->queue(new WorkOrderSubmittedMail($fresh));
+            } catch (\Throwable $e) {
+                Log::warning('Work order submitted client email failed', [
+                    'work_order_id' => $fresh->id,
+                    'message'       => $e->getMessage(),
+                ]);
+            }
+        })->afterResponse();
     }
 
     /**
@@ -1039,10 +1043,22 @@ class WorkOrderController extends Controller
         });
 
         $workOrder = $this->workOrderExecutionService->initializeWorkOrderSteps($workOrder->id);
-        $workOrder->load('client');
-        if (! empty(trim((string) ($workOrder->client?->email ?? '')))) {
-            Mail::to(trim((string) $workOrder->client->email))->queue(new WorkOrderStartedMail($workOrder));
-        }
+        $workOrderId = (int) $workOrder->id;
+        dispatch(function () use ($workOrderId) {
+            $fresh = WorkOrder::with('client')->find($workOrderId);
+            $email = trim((string) ($fresh?->client?->email ?? ''));
+            if (! $fresh || $email === '') {
+                return;
+            }
+            try {
+                Mail::to($email)->queue(new WorkOrderStartedMail($fresh));
+            } catch (\Throwable $e) {
+                Log::warning('Work order started client email failed', [
+                    'work_order_id' => $fresh->id,
+                    'message'       => $e->getMessage(),
+                ]);
+            }
+        })->afterResponse();
 
         return $workOrder->fresh() ?? $workOrder;
     }
