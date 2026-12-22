@@ -2,6 +2,10 @@
 
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useRouter } from "next/navigation"
+import {
+  buildDashboardPath,
+  parseDashboardPath,
+} from "@/lib/dashboard-route"
 import { AdvancedHeader } from "@/components/dashboard/advanced-header"
 import { AdvancedMainTabs } from "@/components/dashboard/advanced-main-tabs"
 import { AdvancedSidebar } from "@/components/dashboard/advanced-sidebar"
@@ -72,6 +76,7 @@ import { InventoryDangerCards } from "@/components/dashboard/inventory-danger-ca
 import { ServiceSettingsManager } from "@/components/dashboard/service-settings-manager"
 import { OperationsPriceListsManager } from "@/components/dashboard/operations-price-lists-manager"
 import { TelegramSettingsPanel } from "@/components/dashboard/telegram-settings-panel"
+import { CashierPrintersPanel } from "@/components/dashboard/cashier-printers-panel"
 import { OperationsUserJourney } from "@/components/dashboard/operations-user-journey"
 import { cn } from "@/lib/utils"
 import { printHtmlAuto } from "@/lib/qz-tray-print"
@@ -191,6 +196,7 @@ const getRequiredPermission = (mainTab: string, subtabId: string): string | stri
       "invoice-history": ["operations.workOrders.add", "operations.workOrders.edit", "operations.workOrders.delete"],
       "general-settings": ["operations.generalSettings.add", "operations.generalSettings.edit", "operations.generalSettings.delete"],
       "telegram-settings": ["operations.generalSettings.add", "operations.generalSettings.edit", "operations.generalSettings.delete"],
+      "cashier-printers": ["operations.generalSettings.add", "operations.generalSettings.edit", "operations.generalSettings.delete"],
       "emp-points": ["operations.generalSettings.add", "operations.generalSettings.edit", "operations.generalSettings.delete"],
       "pre-production": ["operations.preProduction.add", "operations.preProduction.edit", "operations.preProduction.delete"],
       production: ["operations.preProduction.add", "operations.preProduction.edit", "operations.preProduction.delete"],
@@ -2414,27 +2420,10 @@ const NEW_INVOICE_CLIENT_STORAGE_KEY = "newInvoiceClient"
 function DashboardContent() {
   const router = useRouter()
   const { hasPermission, hasAnyPermission, refreshPermissions, isAdmin: isAdminFromCtx } = usePermissions()
-  const [activeMainTab, setActiveMainTab] = useState(() => {
-    // Restore last active tab from localStorage
-    if (typeof window !== "undefined") {
-      return localStorage.getItem("lastActiveMainTab") || "home"
-    }
-    return "home"
-  })
-  const [activeSubtab, setActiveSubtab] = useState(() => {
-    // Restore last active subtab from localStorage
-    if (typeof window !== "undefined") {
-      return localStorage.getItem("lastActiveSubtab") || ""
-    }
-    return ""
-  })
-  const [activeNestedSubtab, setActiveNestedSubtab] = useState(() => {
-    // Restore last active nested subtab from localStorage
-    if (typeof window !== "undefined") {
-      return localStorage.getItem("lastActiveNestedSubtab") || ""
-    }
-    return ""
-  })
+  const [activeMainTab, setActiveMainTab] = useState("home")
+  const [activeSubtab, setActiveSubtab] = useState("")
+  const [activeNestedSubtab, setActiveNestedSubtab] = useState("")
+  const [urlReady, setUrlReady] = useState(false)
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null)
   const [employees, setEmployees] = useState<Employee[]>([])
   const [isLoadingEmployees, setIsLoadingEmployees] = useState(false)
@@ -2698,6 +2687,48 @@ function DashboardContent() {
     window.addEventListener("auth:unauthorized", onUnauthorized)
     return () => window.removeEventListener("auth:unauthorized", onUnauthorized)
   }, [])
+
+  useEffect(() => {
+    const parsed = parseDashboardPath(window.location.pathname)
+    if (parsed) {
+      setActiveMainTab(parsed.mainTab)
+      setActiveSubtab(parsed.subtab)
+      setActiveNestedSubtab(parsed.nested)
+    }
+    setUrlReady(true)
+
+    const onPopState = () => {
+      const next = parseDashboardPath(window.location.pathname)
+      if (!next) return
+      setActiveMainTab(next.mainTab)
+      setActiveSubtab(next.subtab)
+      setActiveNestedSubtab(next.nested)
+    }
+    window.addEventListener("popstate", onPopState)
+    return () => window.removeEventListener("popstate", onPopState)
+  }, [])
+
+  useEffect(() => {
+    if (!urlReady || isAuthenticated !== true) return
+    const canonical = buildDashboardPath({
+      mainTab: activeMainTab,
+      subtab: activeSubtab,
+      nested: activeNestedSubtab,
+    })
+    const current = window.location.pathname.replace(/\/$/, "") || "/"
+    if (current === canonical) return
+    const nextUrl = `${canonical}${window.location.search}`
+    const currentParts = current === "/" ? [] : current.split("/").filter(Boolean)
+    const canonicalParts = canonical === "/" ? [] : canonical.split("/").filter(Boolean)
+    // Only the missing default subtab is a fill, such as /employees -> /employees/overview.
+    // Opening a nested screen must stay in history so Back returns to the parent path.
+    const fillsMissingSubtab =
+      currentParts.length === 1 &&
+      canonicalParts.length >= 2 &&
+      canonicalParts[0] === currentParts[0]
+    if (fillsMissingSubtab) window.history.replaceState(window.history.state, "", nextUrl)
+    else window.history.pushState(window.history.state, "", nextUrl)
+  }, [urlReady, isAuthenticated, activeMainTab, activeSubtab, activeNestedSubtab])
 
   // Save current tab state to localStorage when it changes
   useEffect(() => {
@@ -3452,7 +3483,7 @@ function DashboardContent() {
     return () => window.removeEventListener("app:navigate", onNavigate)
   }, [])
 
-  if (isAuthenticated === null || isLoadingPermissions) {
+  if (isAuthenticated === null || isLoadingPermissions || !urlReady) {
     return <BrandLoadingScreen message="جاري التحميل..." />
   }
 
@@ -3652,6 +3683,11 @@ function DashboardContent() {
               id: "telegram-settings",
               label: "بوت Telegram",
               icon: <Bot className="h-4 w-4" />,
+            },
+            {
+              id: "cashier-printers",
+              label: "طابعات الكاشير",
+              icon: <Printer className="h-4 w-4" />,
             },
             {
               id: "emp-points",
@@ -9585,6 +9621,10 @@ function DashboardContent() {
       )
     }
 
+    if (panelId === "operations-cashier-printers") {
+      return <CashierPrintersPanel />
+    }
+
     // Operations - قوائم الاسعار
     if (panelId === "operations-price-lists") {
       return <OperationsPriceListsManager products={products} />
@@ -14932,6 +14972,12 @@ function DashboardContent() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-slate-100/30 to-white overflow-x-hidden">
+      <DashboardPathDefaults
+        activeMainTab={activeMainTab}
+        activeSubtab={activeSubtab}
+        subtabs={sidebarData.subtabs}
+        onSubtab={setActiveSubtab}
+      />
       <ToastContainer />
       <div className="flex flex-col overflow-x-hidden">
         <AdvancedHeader />
@@ -16060,6 +16106,37 @@ function DashboardContent() {
       )}
     </div>
   )
+}
+
+function DashboardPathDefaults({
+  activeMainTab,
+  activeSubtab,
+  subtabs,
+  onSubtab,
+}: {
+  activeMainTab: string
+  activeSubtab: string
+  subtabs: Array<{ id: string; separator?: boolean }>
+  onSubtab: (subtabId: string) => void
+}) {
+  useEffect(() => {
+    if (activeSubtab) return
+    if (
+      activeMainTab === "home" ||
+      activeMainTab === "company-info" ||
+      activeMainTab === "machine-screens" ||
+      activeMainTab === "pending-work-orders" ||
+      activeMainTab === "public-forms"
+    ) {
+      return
+    }
+    const items = subtabs.filter((item) => !item.separator)
+    if (items.length === 0) return
+    const overview = items.find((item) => item.id === "overview")
+    onSubtab(overview?.id ?? items[0].id)
+  }, [activeMainTab, activeSubtab, subtabs, onSubtab])
+
+  return null
 }
 
 export default function Dashboard() {

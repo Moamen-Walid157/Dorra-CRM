@@ -23,14 +23,16 @@ import {
   Receipt, 
   Save, 
   Package, 
-  Calculator,
   FileText,
+  Phone,
   CheckCircle2,
   Plus,
   Trash2,
   ChevronDown,
   ChevronUp,
   AlertTriangle,
+  Search,
+  Check,
 } from "lucide-react"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { type PreProductionSection, type PreProductionPartRow, type InventoryDeductionSpec } from "@/components/dashboard/new-invoice-print-form-cards"
@@ -41,6 +43,7 @@ import {
 import type { WorkOrderServiceLineInput } from "@/components/dashboard/work-order-live-summary"
 import { SearchableMultiSelect } from "@/components/ui/searchable-multi-select"
 import { SearchableSelect } from "@/components/ui/searchable-select"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
   workOrderApi,
   clientApi,
@@ -66,10 +69,13 @@ import {
   type PrinterGroup,
   type ServiceGroupItem,
   type WorkOrderItemInput,
+  type Client,
   type ClientWorkOrderContext,
   type CreateWorkOrderData,
 } from "@/lib/api"
 import { printExecutionBarcodes, printItemBarcodes } from "@/lib/work-order-item-barcodes"
+import { printWorkOrderReceiptWithCashier } from "@/lib/work-order-print"
+import { WorkOrderSuccessModal } from "@/components/dashboard/work-order-success-modal"
 import { cn } from "@/lib/utils"
 import {
   flattenProductionStepsOrder,
@@ -405,6 +411,10 @@ interface ClientInfo {
 export default function NewWorkOrderPage() {
   const router = useRouter()
   const [client, setClient] = useState<ClientInfo | null>(null)
+  const [clientsList, setClientsList] = useState<Client[]>([])
+  const [clientsLoading, setClientsLoading] = useState(false)
+  const [clientPickerOpen, setClientPickerOpen] = useState(false)
+  const [clientSearch, setClientSearch] = useState("")
   const [printOption, setPrintOption] = useState<"print-paper" | "binding-cover">("print-paper")
   const [serviceOption, setServiceOption] = useState<"services" | "binding" | "slovan">("services")
   const [apiServiceGroups, setApiServiceGroups] = useState<ServiceGroupItem[] | null>(null)
@@ -419,6 +429,9 @@ export default function NewWorkOrderPage() {
   const [clientContext, setClientContext] = useState<ClientWorkOrderContext | null>(null)
   /** Modal shown when client balance is insufficient */
   const [showInsufficientBalanceModal, setShowInsufficientBalanceModal] = useState(false)
+  const [showSuccessModal, setShowSuccessModal] = useState(false)
+  const [successInvoiceNumber, setSuccessInvoiceNumber] = useState("")
+  const [receiptPrinting, setReceiptPrinting] = useState(false)
   /** Holds the fully-built payload + pdf file waiting for user confirmation */
   const pendingSaveRef = useRef<{ payload: CreateWorkOrderData & Record<string, unknown>; pdfFile: File | null } | null>(null)
   const [inventorySource, setInventorySource] = useState<'company' | 'client'>('company')
@@ -495,7 +508,16 @@ export default function NewWorkOrderPage() {
       ? {
           sectionTitle: "خدمات",
           parts: serviceItems.map((s) => {
-            const label = SERVICE_OPTIONS.find((o) => o.value === s.service)?.label ?? (s.service || "خدمة")
+            const svc = String(s.service || "").trim()
+            let label = SERVICE_OPTIONS.find((o) => o.value === svc)?.label ?? (svc || "خدمة")
+            if (svc && apiServiceGroups?.length) {
+              const group = apiServiceGroups.find((x) => String(x.value) === String(s.group))
+              const inGroup = group?.services.find((x) => String(x.value) === svc || String(x.id) === svc)
+              const hit =
+                inGroup ??
+                apiServiceGroups.flatMap((g) => g.services).find((x) => String(x.value) === svc || String(x.id) === svc)
+              if (hit?.name) label = hit.name
+            }
             const unit =
               preferClientPriceList && priceListOverrides[`service_${s.service}`] != null
                 ? Number(priceListOverrides[`service_${s.service}`])
@@ -813,6 +835,17 @@ export default function NewWorkOrderPage() {
   }, [router])
 
   useEffect(() => {
+    setClientsLoading(true)
+    clientApi
+      .getAll()
+      .then((res) => {
+        if (res.success && res.data) setClientsList(res.data)
+      })
+      .catch(() => setClientsList([]))
+      .finally(() => setClientsLoading(false))
+  }, [])
+
+  useEffect(() => {
     if (typeof window === "undefined") return
     try {
       const user = JSON.parse(localStorage.getItem("user") || "{}")
@@ -826,6 +859,77 @@ export default function NewWorkOrderPage() {
   const handleBack = () => {
     router.back()
   }
+
+  const resetInvoiceForm = () => {
+    setPrintOption("print-paper")
+    setServiceOption("services")
+    setClientDetails(null)
+    setClientContext(null)
+    setShowInsufficientBalanceModal(false)
+    pendingSaveRef.current = null
+    setInventorySource("company")
+    setSelectedClientInventoryId(null)
+    setClientInventoryQuantity("")
+    setStockError(null)
+    setSaveError(null)
+    setSheetDeductQty("")
+    sheetDeductAutoRef.current = true
+    setPdfPageCount(null)
+    setInvoiceNotes("")
+    setDeliveryDate(new Date().toISOString().split("T")[0])
+    setWithoutFiles(false)
+    setPreferClientPriceList(true)
+    setPdfFiles([])
+    setPendingDfeJobs([])
+    pendingDfeJobsRef.current = []
+    setOrderItems([])
+    setInventoryDeductions([])
+    setAdditionalParts([])
+    setServiceItems([])
+    setSelectedProducts([])
+    setPrintSheetCounts({})
+    setLoadingProductIds(new Set())
+    setExpandedProductIds(new Set())
+    setPriceListOverrides({})
+    setMachineAssignments({})
+  }
+
+  const handleChangeClient = (next: Client) => {
+    if (client?.id === next.id) {
+      setClientPickerOpen(false)
+      setClientSearch("")
+      return
+    }
+    const info: ClientInfo = {
+      id: next.id,
+      name: next.name,
+      code: next.code,
+      email: next.email,
+      phone: next.phone,
+      mobile: next.mobile,
+      company: next.company,
+      address: next.address,
+    }
+    try {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(info))
+    } catch {
+      /* ignore quota errors */
+    }
+    resetInvoiceForm()
+    setClient(info)
+    setClientPickerOpen(false)
+    setClientSearch("")
+  }
+
+  const filteredClients = useMemo(() => {
+    const q = clientSearch.trim().toLowerCase()
+    if (!q) return clientsList
+    return clientsList.filter((c) =>
+      [c.name, c.code, c.company, c.mobile, c.phone, c.email]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    )
+  }, [clientsList, clientSearch])
 
   const [saving, setSaving] = useState(false)
 
@@ -1222,12 +1326,19 @@ export default function NewWorkOrderPage() {
           return formData
         })())
       : await workOrderApi.create(payload)
-    setSaving(false)
     if (res.success && res.data) {
       setStockError(null)
       const createdId = res.data.id
       const inv = res.data.invoice_number
       const createdStatus = res.data.status
+      const completedSave = !asDraft && createdStatus !== "draft" && createdStatus !== "pending"
+      if (!completedSave) setSaving(false)
+      const successShownAt = Date.now()
+      if (completedSave) {
+        setSuccessInvoiceNumber(inv)
+        setReceiptPrinting(true)
+        setShowSuccessModal(true)
+      }
 
       // Auto-send PDFs to HP Production Pro queue after a successful save (not drafts).
       if (!asDraft && createdStatus !== "draft") {
@@ -1295,8 +1406,24 @@ export default function NewWorkOrderPage() {
         localStorage.setItem("lastActiveSubtab", "work-orders")
         localStorage.setItem("lastActiveNestedSubtab", "invoice-history")
       }
+      if (completedSave) {
+        try {
+          const detail = await workOrderApi.get(createdId)
+          const order = detail.success && detail.data ? detail.data : res.data
+          await printWorkOrderReceiptWithCashier(order)
+        } catch {
+          showAppToast("تم الحفظ — تعذر طباعة إيصال العميل", "warning")
+        } finally {
+          setReceiptPrinting(false)
+        }
+        const remaining = 1800 - (Date.now() - successShownAt)
+        if (remaining > 0) await new Promise((resolve) => window.setTimeout(resolve, remaining))
+        router.push("/operations/work-orders/invoice-history")
+        return
+      }
       router.push(`/work-order/${encodeURIComponent(inv)}?fresh=1&wid=${createdId}`)
     } else {
+      setSaving(false)
       const validationHint = formatValidationErrors(res.errors)
       const stockText = formatStockFailure(res)
       const shown = stockText ?? validationHint ?? res.message ?? "فشل حفظ الفاتورة"
@@ -1515,181 +1642,220 @@ export default function NewWorkOrderPage() {
 
   return (
     <Fragment>
-    <div className="min-h-screen bg-[#f4eef9] p-4 sm:p-6 lg:p-8" dir="rtl">
-      <div className=" mx-auto space-y-6">
+    <div className="min-h-screen bg-[#f4eef9] p-4 sm:p-6 lg:p-8 pb-24 sm:pb-24 lg:pb-24" dir="rtl">
+      <div className=" mx-auto space-y-4">
 
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleBack}
-              className="gap-2 border-border hover:bg-[#f5f0fa] shadow-sm"
-            >
-              <ArrowRight className="h-4 w-4" />
-              رجوع
-            </Button>
-            <div>
-              <h1 className="text-3xl font-bold text-foreground flex items-center gap-3">
-                <div className="p-2 gradient-card-primary rounded-xl shadow-lg">
-                  <Receipt className="h-7 w-7 text-white" />
-                </div>
-                إضافة امر شغل جديد
-              </h1>
-              <p className="text-sm text-muted-foreground mt-1">قم بإدخال الخدمات المطلوبة</p>
+        {/* Header + compact navbar tabs */}
+        <Tabs key={client.id} defaultValue="view2" dir="rtl" className="space-y-4">
+        <div className="grid grid-cols-[1fr_auto] lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2.5 gradient-card-primary rounded-xl shadow-md shrink-0">
+              <Receipt className="h-5 w-5 text-white" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-bold text-foreground truncate">إضافة امر شغل جديد</h1>
+              <p className="text-xs sm:text-sm text-muted-foreground">قم بإدخال الخدمات المطلوبة</p>
             </div>
           </div>
-        </div>
-
-        {/* Client Info Card */}
-        <Card className="border-0 bg-white shadow-xl rounded-2xl overflow-hidden">
-          <div className="gradient-primary-r px-6 py-4">
-            <div className="flex items-center gap-3 text-white">
-              <div className="p-2 bg-white/20 rounded-lg backdrop-blur-sm">
-                <User className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold">بيانات العميل</h2>
-                <p className="text-xs text-white/80">معلومات العميل الأساسية</p>
-              </div>
-            </div>
-          </div>
-          <CardContent className="p-6">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-xs text-muted-foreground mb-1">
-                  <User className="h-3 w-3" />
-                  <span>اسم العميل</span>
-                </div>
-                <p className="text-lg font-bold text-foreground">{client.name}</p>
-              </div>
-              {client.code && (
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground mb-1">
-                    <Receipt className="h-3 w-3" />
-                    <span>كود العميل</span>
-                  </div>
-                  <p className="text-lg font-bold text-foreground">{client.code}</p>
-                </div>
-              )}
-              {client.company && (
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground mb-1">
-                    <Package className="h-3 w-3" />
-                    <span>الشركة</span>
-                  </div>
-                  <p className="text-lg font-bold text-foreground">{client.company}</p>
-                </div>
-              )}
-              {client.mobile && (
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground mb-1">
-                    <FileText className="h-3 w-3" />
-                    <span>الموبايل</span>
-                  </div>
-                  <p className="text-lg font-bold text-foreground">{client.mobile}</p>
-                </div>
-              )}
-              {clientDetails?.commerce_type && (
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs text-violet-600 mb-1">
-                    <Receipt className="h-3 w-3" />
-                    <span>ملف السعر</span>
-                  </div>
-                  <p className="text-sm font-semibold text-violet-800">
-                    {formatPriceProfileLabel(
-                      clientDetails.commerce_type === "press"
-                        ? `wholesale${
-                            clientDetails.discount_percentage && clientDetails.discount_percentage > 0
-                              ? ` -${clientDetails.discount_percentage}%`
-                              : ""
-                          }`
-                        : "retail"
-                    )}
-                  </p>
-                </div>
-              )}
-              {Object.keys(priceListOverrides).length > 0 && (
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs text-green-600 mb-1">
-                    <CheckCircle2 className="h-3 w-3" />
-                    <span>تسعير مُطبَّق</span>
-                  </div>
-                  <p className="text-sm font-semibold text-green-700">أسعار خاصة للعميل مُفعَّلة</p>
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* مصدر التسعير: أسعار القائمة / الأساسية */}
-        <Card className="border-0 bg-white shadow-xl rounded-2xl overflow-hidden">
-          <CardContent className="p-6 space-y-2">
-            <div className="flex flex-wrap items-center gap-3">
-              <Checkbox
-                id="prefer-client-price-list"
-                checked={preferClientPriceList}
-                onCheckedChange={(v) => setPreferClientPriceList(!!v)}
-                disabled={Object.keys(priceListOverrides).length === 0 || clientPricesLoading}
-                className="border-border data-[state=checked]:bg-primary data-[state=checked]:border-primary"
-              />
-              <Label htmlFor="prefer-client-price-list" className="cursor-pointer font-semibold text-foreground">
-                استخدام أسعار قائمة العميل (بدلاً من أسعار النموذج الأساسية)
-              </Label>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {Object.keys(priceListOverrides).length > 0
-                ? "قائمة أسعار العميل مفعّلة — يمكنك إيقافها لعرض المجاميع بالأسعار الأساسية فقط."
-                : "لا توجد قائمة أسعار خاصة لهذا العميل — يُستخدم التسعير الأساسي."}
-            </p>
-          </CardContent>
-        </Card>
-
-        {/* Product/Service Selection Tabs */}
-        <Tabs defaultValue="view2" className="space-y-6">
-          <div className="bg-white rounded-2xl shadow-lg p-2 border-0">
-            <TabsList className="w-full grid grid-cols-2 sm:grid-cols-3 gap-2 bg-muted p-1 rounded-xl">
+          <div className="col-span-2 lg:col-span-1 flex justify-center order-last lg:order-none">
+            <TabsList className="h-9 w-auto gap-0.5 rounded-full bg-white p-1 shadow-sm border border-border/60">
               <TabsTrigger
                 value="view2"
-                className="data-[state=active]:bg-[#4e2775] data-[state=active]:text-white data-[state=active]:shadow-lg rounded-lg transition-all duration-200 py-3 gap-2"
+                className="h-7 rounded-full px-3 text-xs gap-1.5 data-[state=active]:bg-[#4e2775] data-[state=active]:text-white"
               >
-                <FileText className="h-4 w-4" />
-                <span className="font-semibold">اساسي</span>
+                <FileText className="h-3.5 w-3.5" />
+                اساسي
                 {printItemCount > 0 && (
-                  <span className="mr-2 inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs font-medium">
+                  <span className="inline-flex items-center justify-center min-w-[1.1rem] h-4 px-1 rounded-full bg-white/20 text-[10px] font-medium">
                     {printItemCount}
                   </span>
                 )}
               </TabsTrigger>
               <TabsTrigger
                 value="bonds"
-                className="data-[state=active]:bg-[#4e2775] data-[state=active]:text-white data-[state=active]:shadow-lg rounded-lg transition-all duration-200 py-3 gap-2"
+                className="h-7 rounded-full px-3 text-xs gap-1.5 data-[state=active]:bg-[#4e2775] data-[state=active]:text-white"
               >
-                <FileText className="h-4 w-4" />
-                <span className="font-semibold">خدمات</span>
+                <FileText className="h-3.5 w-3.5" />
+                خدمات
                 {serviceItemCount > 0 && (
-                  <span className="mr-2 inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs font-medium">
+                  <span className="inline-flex items-center justify-center min-w-[1.1rem] h-4 px-1 rounded-full bg-white/20 text-[10px] font-medium">
                     {serviceItemCount}
                   </span>
                 )}
               </TabsTrigger>
               <TabsTrigger
                 value="products"
-                className="data-[state=active]:bg-[#4e2775] data-[state=active]:text-white data-[state=active]:shadow-lg rounded-lg transition-all duration-200 py-3 gap-2"
+                className="h-7 rounded-full px-3 text-xs gap-1.5 data-[state=active]:bg-[#4e2775] data-[state=active]:text-white"
               >
-                <Package className="h-4 w-4" />
-                <span className="font-semibold">منتجات جاهزة</span>
+                <Package className="h-3.5 w-3.5" />
+                منتجات جاهزة
                 {productItemCount > 0 && (
-                  <span className="mr-2 inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs font-medium">
+                  <span className="inline-flex items-center justify-center min-w-[1.1rem] h-4 px-1 rounded-full bg-white/20 text-[10px] font-medium">
                     {productItemCount}
                   </span>
                 )}
               </TabsTrigger>
             </TabsList>
           </div>
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleBack}
+              className="gap-2 border-border hover:bg-[#f5f0fa] shadow-sm shrink-0"
+            >
+              <ArrowRight className="h-4 w-4" />
+              رجوع
+            </Button>
+          </div>
+        </div>
 
-          <TabsContent value="view2" className="space-y-4 mt-6">
+        {/* Client + pricing in one card */}
+        <Card className="border-0 bg-white shadow-lg rounded-2xl overflow-hidden">
+          <CardContent className="p-0">
+            <div className="px-4 sm:px-5 py-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <Popover
+                open={clientPickerOpen}
+                onOpenChange={(open) => {
+                  setClientPickerOpen(open)
+                  if (!open) setClientSearch("")
+                }}
+              >
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    className="col-span-2 lg:col-span-1 flex items-center gap-3 rounded-xl bg-gradient-to-l from-[#efe6f8] to-[#f8f4fc] px-3 py-3 min-w-0 text-right ring-1 ring-[#4e2775]/10 shadow-sm hover:ring-[#4e2775]/25 hover:shadow-md transition-all"
+                  >
+                    <div className="h-11 w-11 rounded-xl bg-[#4e2775] text-white flex items-center justify-center text-base font-bold shrink-0 shadow-sm shadow-[#4e2775]/30">
+                      {(client.name || "ع").trim().charAt(0)}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] text-muted-foreground">اسم العميل</p>
+                      <p className="text-sm font-bold text-foreground truncate">{client.name}</p>
+                      {client.company && (
+                        <p className="text-xs text-muted-foreground truncate">{client.company}</p>
+                      )}
+                    </div>
+                    <span className="h-8 w-8 rounded-lg bg-white/80 text-[#4e2775] flex items-center justify-center shrink-0 ring-1 ring-[#4e2775]/10">
+                      <ChevronDown className={cn("h-4 w-4 transition-transform", clientPickerOpen && "rotate-180")} />
+                    </span>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="start" className="w-[min(92vw,320px)] p-0 overflow-hidden rounded-xl" dir="rtl">
+                  <div className="relative p-2.5 border-b border-border bg-[#faf7fd]">
+                    <Search className="pointer-events-none absolute right-5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={clientSearch}
+                      onChange={(e) => setClientSearch(e.target.value)}
+                      placeholder="ابحث بالاسم أو الكود أو الموبايل..."
+                      className="h-9 pr-9 text-sm bg-white"
+                      autoFocus
+                    />
+                  </div>
+                  <div className="max-h-64 overflow-y-auto p-1.5">
+                    {clientsLoading ? (
+                      <p className="py-6 text-center text-sm text-muted-foreground">جاري تحميل العملاء...</p>
+                    ) : filteredClients.length === 0 ? (
+                      <p className="py-6 text-center text-sm text-muted-foreground">لا توجد نتائج</p>
+                    ) : (
+                      filteredClients.map((c) => {
+                        const selected = c.id === client.id
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => handleChangeClient(c)}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm text-right transition-colors",
+                              selected
+                                ? "bg-[#4e2775] text-white"
+                                : "text-foreground hover:bg-[#f6f1fb]"
+                            )}
+                          >
+                            <span className="min-w-0">
+                              <span className="block font-semibold truncate">{c.name}</span>
+                              <span className={cn("block text-[11px] truncate", selected ? "text-white/75" : "text-muted-foreground")}>
+                                {[c.code, c.company, c.mobile].filter(Boolean).join(" · ") || "—"}
+                              </span>
+                            </span>
+                            {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                          </button>
+                        )
+                      })
+                    )}
+                  </div>
+                </PopoverContent>
+              </Popover>
+
+              <div className="flex items-center gap-2.5 rounded-xl bg-[#f6f1fb] px-3 py-3 min-w-0">
+                <div className="h-9 w-9 rounded-lg bg-white flex items-center justify-center shrink-0">
+                  <Receipt className="h-4 w-4 text-[#4e2775]" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] text-muted-foreground">كود العميل</p>
+                  <p className="text-sm font-semibold text-foreground truncate">{client.code || "—"}</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5 rounded-xl bg-[#f6f1fb] px-3 py-3 min-w-0">
+                <div className="h-9 w-9 rounded-lg bg-white flex items-center justify-center shrink-0">
+                  <Phone className="h-4 w-4 text-[#4e2775]" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] text-muted-foreground">الموبايل</p>
+                  <p className="text-sm font-semibold text-foreground break-all" dir="ltr">{client.mobile || "—"}</p>
+                </div>
+              </div>
+
+              <div className="col-span-2 lg:col-span-1 flex items-center gap-2.5 rounded-xl bg-violet-50 px-3 py-3 min-w-0">
+                <div className="h-9 w-9 rounded-lg bg-white flex items-center justify-center shrink-0">
+                  <Receipt className="h-4 w-4 text-violet-700" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] text-violet-600">ملف السعر</p>
+                  <p className="text-sm font-semibold text-violet-800 truncate">
+                    {clientDetails?.commerce_type
+                      ? formatPriceProfileLabel(
+                          clientDetails.commerce_type === "press"
+                            ? `wholesale${
+                                clientDetails.discount_percentage && clientDetails.discount_percentage > 0
+                                  ? ` -${clientDetails.discount_percentage}%`
+                                  : ""
+                              }`
+                            : "retail"
+                        )
+                      : "—"}
+                  </p>
+                  {Object.keys(priceListOverrides).length > 0 && (
+                    <p className="text-[11px] font-medium text-emerald-700 truncate">أسعار خاصة مُفعَّلة</p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="border-t border-border/70 bg-[#faf7fd] px-5 py-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Checkbox
+                  id="prefer-client-price-list"
+                  checked={preferClientPriceList}
+                  onCheckedChange={(v) => setPreferClientPriceList(!!v)}
+                  disabled={Object.keys(priceListOverrides).length === 0 || clientPricesLoading}
+                  className="border-border data-[state=checked]:bg-primary data-[state=checked]:border-primary"
+                />
+                <Label htmlFor="prefer-client-price-list" className="cursor-pointer text-sm font-semibold text-foreground">
+                  استخدام أسعار قائمة العميل
+                </Label>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {Object.keys(priceListOverrides).length > 0
+                  ? "قائمة أسعار العميل مفعّلة — يمكنك إيقافها لعرض المجاميع بالأسعار الأساسية فقط."
+                  : "لا توجد قائمة أسعار خاصة لهذا العميل — يُستخدم التسعير الأساسي."}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+
+          <TabsContent value="view2" className="space-y-4 mt-0">
             <Card className="border-0 shadow-xl rounded-2xl overflow-hidden">
               <div className="bg-[#f0eaf8] px-6 py-4 border-b border-border">
                 <div className="flex items-center gap-3">
@@ -1706,6 +1872,7 @@ export default function NewWorkOrderPage() {
               </div>
               <CardContent className="p-6 bg-white">
                 <WorkOrderView2
+                  key={client.id}
                   clientId={client.id}
                   externalCatalog={newInvoicePrintFormCatalog}
                   orderItemsSummary={orderItems}
@@ -1758,7 +1925,7 @@ export default function NewWorkOrderPage() {
             </Card>
           </TabsContent>
 
-          <TabsContent value="bonds" className="space-y-4 mt-6">
+          <TabsContent value="bonds" className="space-y-4 mt-0">
             <Card className="border-0 shadow-xl rounded-2xl overflow-hidden">
               <div className="bg-[#f0eaf8] px-6 py-4 border-b border-border">
                 <div className="flex items-center justify-between">
@@ -1904,7 +2071,7 @@ export default function NewWorkOrderPage() {
             </div>
           </TabsContent>
 
-          <TabsContent value="products" className="space-y-4 mt-6">
+          <TabsContent value="products" className="space-y-4 mt-0">
             <Card className="border-0 shadow-xl rounded-2xl overflow-hidden">
               <div className="bg-[#f0eaf8] px-6 py-4 border-b border-border">
                 <div className="flex items-center gap-3">
@@ -2273,10 +2440,10 @@ export default function NewWorkOrderPage() {
           </TabsContent>
         </Tabs>
 
-        {/* التسليم والملاحظات وبدون ملفات */}
-        <Card className="border-0 bg-white shadow-xl rounded-2xl overflow-hidden">
-          <CardContent className="p-6 space-y-6 bg-muted/30" dir="rtl">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-3xl">
+        {/* التسليم والملاحظات والبنود الإضافية في صف واحد */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch" dir="rtl">
+          <Card className="border-0 bg-white shadow-xl rounded-2xl overflow-hidden lg:col-span-5">
+            <CardContent className="p-5 h-full flex flex-col gap-4 bg-muted/30" dir="rtl">
               <div className="space-y-2">
                 <Label className="text-sm font-semibold text-foreground">تاريخ التسليم</Label>
                 <Input
@@ -2287,120 +2454,116 @@ export default function NewWorkOrderPage() {
                   className="bg-white border-border"
                 />
               </div>
-            </div>
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-foreground">
-                <FileText className="h-4 w-4" />
-                <Label className="font-semibold">ملاحظات الفاتورة</Label>
+              <div className="flex flex-col gap-3 flex-1">
+                <div className="flex items-center gap-2 text-foreground">
+                  <FileText className="h-4 w-4" />
+                  <Label className="font-semibold">ملاحظات الفاتورة</Label>
+                </div>
+                <Textarea
+                  value={invoiceNotes}
+                  onChange={(e) => setInvoiceNotes(e.target.value)}
+                  placeholder="أدخل أي ملاحظات أو تعليمات خاصة بالفاتورة..."
+                  className="bg-white border-2 border-border rounded-xl resize-none focus:border-zinc-600 focus:ring-2 focus:ring-zinc-200 min-h-[120px] flex-1"
+                />
               </div>
-              <Textarea
-                value={invoiceNotes}
-                onChange={(e) => setInvoiceNotes(e.target.value)}
-                placeholder="أدخل أي ملاحظات أو تعليمات خاصة بالفاتورة..."
-                rows={4}
-                className="bg-white border-2 border-border rounded-xl resize-none focus:border-zinc-600 focus:ring-2 focus:ring-zinc-200"
-              />
-            </div>
-            <div className="flex items-center gap-3">
-              <Checkbox
-                id="without-files-wo"
-                checked={withoutFiles}
-                onCheckedChange={(v) => setWithoutFiles(!!v)}
-                className="border-border data-[state=checked]:bg-primary data-[state=checked]:border-primary"
-              />
-              <Label htmlFor="without-files-wo" className="cursor-pointer font-medium text-foreground">
-                بدون ملفات مرفقة
-              </Label>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* بنود إضافية */}
-        <Card className="border-0 shadow-xl rounded-2xl overflow-hidden">
-          <div className="bg-[#f0eaf8] px-6 py-4 border-b border-border">
-            <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="p-2 bg-zinc-700 rounded-lg">
-                  <Plus className="h-5 w-5 text-white" />
-                </div>
-                <div>
-                  <h3 className="text-lg font-bold text-foreground">بنود إضافية</h3>
-                  <p className="text-sm text-muted-foreground">أضف بنوداً يدوية إضافية للفاتورة</p>
-                </div>
+                <Checkbox
+                  id="without-files-wo"
+                  checked={withoutFiles}
+                  onCheckedChange={(v) => setWithoutFiles(!!v)}
+                  className="border-border data-[state=checked]:bg-primary data-[state=checked]:border-primary"
+                />
+                <Label htmlFor="without-files-wo" className="cursor-pointer font-medium text-foreground">
+                  بدون ملفات مرفقة
+                </Label>
               </div>
-            </div>
-          </div>
-          <CardContent className="p-6 bg-white space-y-4">
-            {additionalParts.length === 0 ? (
-              <div className="text-center py-6 text-muted-foreground border-2 border-dashed border-border rounded-xl">
-                <p className="text-sm mb-3">لا توجد بنود إضافية</p>
-                <Button type="button" variant="outline" onClick={addAdditionalPart} className="gap-2">
+            </CardContent>
+          </Card>
+
+          <Card className="border-0 shadow-xl rounded-2xl overflow-hidden lg:col-span-7 flex flex-col">
+            <div className="bg-[#f0eaf8] px-5 py-3 border-b border-border">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="p-2 bg-zinc-700 rounded-lg shrink-0">
+                    <Plus className="h-5 w-5 text-white" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-foreground">بنود إضافية</h3>
+                    <p className="text-xs text-muted-foreground">أضف بنوداً يدوية إضافية للفاتورة</p>
+                  </div>
+                </div>
+                <Button type="button" variant="outline" size="sm" onClick={addAdditionalPart} className="gap-1.5 shrink-0 bg-white">
                   <Plus className="h-4 w-4" />
                   اضافة بند
                 </Button>
               </div>
-            ) : (
-              <div className="space-y-3">
-                {additionalParts.map((part, idx) => (
-                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end p-3 border border-border rounded-xl bg-muted/50" dir="rtl">
-                    <div className="space-y-1 sm:col-span-2">
-                      <Label className="text-xs text-muted-foreground">البيان</Label>
-                      <Input
-                        value={part.label}
-                        onChange={(e) => handleAdditionalPartChange(idx, "label", e.target.value)}
-                        placeholder="وصف البند"
-                        className="bg-white border-border"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-xs text-muted-foreground">الكمية</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        step={1}
-                        inputMode="numeric"
-                        value={part.quantity}
-                        onChange={(e) => {
-                          const q = parseInt(e.target.value, 10) || 1
-                          setAdditionalParts((prev) =>
-                            prev.map((p, i) =>
-                              i === idx ? { ...p, quantity: q, total: Math.round(q * p.unitPrice * 100) / 100 } : p
-                            )
-                          )
-                        }}
-                        className="bg-white border-border"
-                      />
-                    </div>
-                    {!hidePrices && (
+            </div>
+            <CardContent className="p-4 bg-white space-y-3 flex-1">
+              {additionalParts.length === 0 ? (
+                <div className="h-full min-h-[140px] flex items-center justify-center text-center text-muted-foreground border-2 border-dashed border-border rounded-xl">
+                  <p className="text-sm">لا توجد بنود إضافية</p>
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[280px] overflow-y-auto pe-1">
+                  {additionalParts.map((part, idx) => (
+                    <div key={idx} className="space-y-2 p-3 border border-border rounded-xl bg-muted/50" dir="rtl">
                       <div className="space-y-1">
-                        <Label className="text-xs text-muted-foreground">سعر الوحدة</Label>
+                        <Label className="text-xs text-muted-foreground">البيان</Label>
                         <Input
-                          type="number"
-                          min={0}
-                          step={0.01}
-                          inputMode="numeric"
-                        value={part.unitPrice}
-                        data-testid="extra-unit-price"
-                        onChange={(e) => handleAdditionalPartChange(idx, "unitPrice", e.target.value)}
+                          value={part.label}
+                          onChange={(e) => handleAdditionalPartChange(idx, "label", e.target.value)}
+                          placeholder="وصف البند"
                           className="bg-white border-border"
                         />
                       </div>
-                    )}
-                    <div className="flex items-end justify-start gap-2">
-                      <Button type="button" variant="ghost" size="icon" className="text-red-600 hover:bg-red-50" onClick={() => removeAdditionalPart(idx)}>
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                      <div className="grid grid-cols-[1fr_1fr_auto] gap-2 items-end">
+                        <div className="space-y-1">
+                          <Label className="text-xs text-muted-foreground">الكمية</Label>
+                          <Input
+                            type="number"
+                            min={1}
+                            step={1}
+                            inputMode="numeric"
+                            value={part.quantity}
+                            onChange={(e) => {
+                              const q = parseInt(e.target.value, 10) || 1
+                              setAdditionalParts((prev) =>
+                                prev.map((p, i) =>
+                                  i === idx ? { ...p, quantity: q, total: Math.round(q * p.unitPrice * 100) / 100 } : p
+                                )
+                              )
+                            }}
+                            className="bg-white border-border"
+                          />
+                        </div>
+                        {!hidePrices ? (
+                          <div className="space-y-1">
+                            <Label className="text-xs text-muted-foreground">سعر الوحدة</Label>
+                            <Input
+                              type="number"
+                              min={0}
+                              step={0.01}
+                              inputMode="numeric"
+                              value={part.unitPrice}
+                              data-testid="extra-unit-price"
+                              onChange={(e) => handleAdditionalPartChange(idx, "unitPrice", e.target.value)}
+                              className="bg-white border-border"
+                            />
+                          </div>
+                        ) : (
+                          <div />
+                        )}
+                        <Button type="button" variant="ghost" size="icon" className="text-red-600 hover:bg-red-50" onClick={() => removeAdditionalPart(idx)}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                ))}
-                <Button type="button" variant="outline" onClick={addAdditionalPart} className="gap-2 border-slate-300">
-                  <Plus className="h-4 w-4" />
-                  اضافة بند
-                </Button>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
 
         {/* عرض نهائي لبنود الفاتورة قبل الحفظ (غير قابل للطي) */}
         <Card className="border-0 bg-white shadow-xl rounded-2xl overflow-hidden">
@@ -2583,33 +2746,6 @@ export default function NewWorkOrderPage() {
                   </div>
                 )}
 
-                {!hidePrices && (
-                  <div className="rounded-xl overflow-hidden border-2 border-primary gradient-primary-r p-4 text-white">
-                    <div className="flex items-center gap-3 text-right">
-                      <Calculator className="h-6 w-6 shrink-0" />
-                      <div>
-                        <p className="text-sm opacity-90">المجموع الإجمالي</p>
-                        <p className="text-xl font-bold">{grandTotal.toLocaleString()} ج.م</p>
-                        {clientDetails?.commerce_type && (
-                          <p className="text-xs opacity-90 mt-1">
-                            ملف السعر:{" "}
-                            {formatPriceProfileLabel(
-                              clientDetails.commerce_type === "press"
-                                ? `wholesale${
-                                    clientDetails.discount_percentage &&
-                                    clientDetails.discount_percentage > 0
-                                      ? ` -${clientDetails.discount_percentage}%`
-                                      : ""
-                                  }`
-                                : "retail"
-                            )}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 {!hidePrices && clientDetails?.commerce_type === 'press' && clientContext && (
                   <div className="rounded-xl border border-border bg-card p-4 space-y-4 text-right" dir="rtl">
                     <h3 className="font-semibold text-sm text-foreground">إعدادات أمر الشغل — مطبعة</h3>
@@ -2729,53 +2865,80 @@ export default function NewWorkOrderPage() {
             {pdfFiles.length > 0 ? " — يُحسب تلقائياً من ملفات PDF ويمكن تعديله يدوياً" : ""}
           </p>
         </div>
-        {saveError && (
-          <p data-testid="save-error" className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">{saveError}</p>
-        )}
+      </div>
+    </div>
 
-        {/* حفظ الفاتورة */}
-        <Card className="border-0 bg-white shadow-xl rounded-2xl overflow-hidden">
-          <CardContent className="p-6" dir="rtl">
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-              <Button
-                type="button"
-                onClick={() => void handleSave(false)}
-                disabled={saving || !formReadyToSave}
-                className="btn-primary-gradient shadow-lg hover:shadow-xl transition-all duration-200 h-14 text-lg font-bold rounded-xl gap-3 flex-1 sm:flex-initial disabled:opacity-70"
-              >
-                {saving ? (
+        {/* حفظ الفاتورة — شريط ثابت في منتصف أسفل الصفحة */}
+        <div className="fixed bottom-4 left-1/2 z-40 w-[calc(100vw-1.5rem)] max-w-[42rem] -translate-x-1/2 sm:w-fit" dir="rtl">
+          <div className="w-full max-w-full overflow-hidden rounded-full border border-border/70 bg-white/95 backdrop-blur-md shadow-[0_10px_30px_rgba(78,39,117,0.16)] px-2.5 py-2 space-y-1.5 sm:px-3">
+            {saveError && (
+              <p data-testid="save-error" className="rounded-full border border-red-300 bg-red-50 px-3 py-1.5 text-xs text-red-800 text-center">{saveError}</p>
+            )}
+            <div className="flex items-center justify-between gap-2 sm:gap-3 min-w-0">
+              <div className="min-w-[7.5rem] shrink-0 border-s border-border/70 ps-3 text-right">
+                {!hidePrices && (
                   <>
-                    <span className="h-5 w-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    جاري الحفظ...
-                  </>
-                ) : (
-                  <>
-                    <Save className="h-5 w-5" />
-                    حفظ الفاتورة
+                    <p className="text-[11px] leading-none text-muted-foreground">المجموع الإجمالي</p>
+                    <p className="mt-1 text-base sm:text-lg font-bold tabular-nums text-[#4e2775] leading-none">
+                      {grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ج.م
+                    </p>
                   </>
                 )}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => void handleSave(true)}
-                disabled={saving || !formReadyToSave}
-                data-testid="save-draft"
-              >
-                حفظ كمسودة
-              </Button>
+              </div>
               {!formReadyToSave && !saving && (
-                <p className="text-sm text-amber-600 font-medium">
+                <p className="hidden sm:block min-w-0 flex-1 text-[11px] text-amber-600 font-medium text-center truncate">
                   {allSections.length === 0
                     ? "أضف بنداً واحداً على الأقل قبل الحفظ"
                     : "يرجى تحديد تاريخ التسليم قبل الحفظ"}
                 </p>
               )}
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  onClick={() => void handleSave(false)}
+                  disabled={saving || !formReadyToSave}
+                  className="btn-primary-gradient shadow-sm hover:shadow-md transition-all duration-200 h-9 px-3 text-xs font-bold rounded-full gap-1.5 disabled:opacity-70 sm:px-4 sm:text-sm sm:gap-2"
+                >
+                  {saving ? (
+                    <>
+                      <span className="h-3.5 w-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      جاري الحفظ...
+                    </>
+                  ) : (
+                    <>
+                      <Save className="h-4 w-4" />
+                      حفظ الفاتورة
+                    </>
+                  )}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleSave(true)}
+                  disabled={saving || !formReadyToSave}
+                  data-testid="save-draft"
+                  className="h-9 px-2.5 text-xs rounded-full sm:px-3 sm:text-sm"
+                >
+                  حفظ كمسودة
+                </Button>
+              </div>
             </div>
-          </CardContent>
-        </Card>
-      </div>
-    </div>
+            {!formReadyToSave && !saving && (
+              <p className="sm:hidden text-[11px] text-amber-600 font-medium text-center truncate">
+                {allSections.length === 0
+                  ? "أضف بنداً واحداً على الأقل قبل الحفظ"
+                  : "يرجى تحديد تاريخ التسليم قبل الحفظ"}
+              </p>
+            )}
+          </div>
+        </div>
+
+    <WorkOrderSuccessModal
+      open={showSuccessModal}
+      invoiceNumber={successInvoiceNumber}
+      printing={receiptPrinting}
+    />
 
     {/* ── Insufficient balance confirmation modal ── */}
     <Dialog open={showInsufficientBalanceModal} onOpenChange={(open) => {

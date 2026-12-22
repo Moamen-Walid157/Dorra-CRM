@@ -4860,6 +4860,56 @@ export interface MachineWorkOrdersData {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+export interface CashierPrinterRow {
+  id: number
+  name: string
+  ip: string
+  port: number
+  paper_width_mm: number
+  is_default: boolean
+  last_probe_ok: boolean | null
+  last_probe_message: string | null
+  last_probe_at: string | null
+}
+
+export interface CashierPrintAgentRow {
+  id: number
+  name: string
+  hostname: string | null
+  online: boolean
+  paired: boolean
+  last_seen_at: string | null
+  printers: CashierPrinterRow[]
+}
+
+export interface CashierPrintPairing {
+  agent: CashierPrintAgentRow
+  pairing_token: string
+  install_url: string
+  powershell: string
+}
+
+export const cashierPrintApi = {
+  list: (): Promise<ApiResponse<CashierPrintAgentRow[]>> => apiClient.get<CashierPrintAgentRow[]>('/cashier-print/agents'),
+  createAgent: (name: string): Promise<ApiResponse<CashierPrintPairing>> =>
+    apiClient.post<CashierPrintPairing>('/cashier-print/agents', { name }),
+  refreshPairing: (agentId: number): Promise<ApiResponse<CashierPrintPairing>> =>
+    apiClient.post<CashierPrintPairing>(`/cashier-print/agents/${agentId}/pairing`, {}),
+  deleteAgent: (agentId: number): Promise<ApiResponse<void>> =>
+    apiClient.delete<void>(`/cashier-print/agents/${agentId}`),
+  addPrinter: (
+    agentId: number,
+    data: { name: string; ip: string; port?: number; paper_width_mm?: number }
+  ): Promise<ApiResponse<CashierPrinterRow>> =>
+    apiClient.post<CashierPrinterRow>(`/cashier-print/agents/${agentId}/printers`, data),
+  setDefaultPrinter: (printerId: number): Promise<ApiResponse<CashierPrinterRow>> =>
+    apiClient.post<CashierPrinterRow>(`/cashier-print/printers/${printerId}/default`, {}),
+  probePrinter: (printerId: number): Promise<ApiResponse<CashierPrinterRow>> =>
+    apiClient.post<CashierPrinterRow>(`/cashier-print/printers/${printerId}/probe`, {}),
+  deletePrinter: (printerId: number): Promise<ApiResponse<void>> =>
+    apiClient.delete<void>(`/cashier-print/printers/${printerId}`),
+}
+
 export const hrPayrollApi = {
   getAll: async (): Promise<ApiResponse<HrPayrollMonth[]>> => apiClient.get<HrPayrollMonth[]>('/hr/payroll'),
   process: async (data: Record<string, any>): Promise<ApiResponse<HrPayrollMonth>> =>

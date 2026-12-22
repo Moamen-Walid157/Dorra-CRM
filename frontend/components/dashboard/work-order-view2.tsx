@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   AlertTriangle,
   CheckCheck,
+  ChevronDown,
   Eye,
   FileText,
   FolderOpen,
@@ -226,6 +227,96 @@ function sheetsForEntry(entry: View2FileEntry): number {
   return entry.faces === "2" ? Math.round(gross / 2) : gross
 }
 
+const SUMMARY_HIDDEN_LABELS = new Set([
+  "machine_id",
+  "printer_group_id",
+  "product_id",
+  "part_index",
+  "pipeline_stage",
+  "is_assembly",
+  "الملف",
+])
+const SUMMARY_LABEL_ALIASES: Record<string, string> = {
+  الكمية: "عدد النسخ",
+  "أوجه الطباعة (نص)": "أوجه الطباعة",
+  خامة: "خامة - وزن",
+  مقاس: "المقاس",
+  "ألوان الطباعة": "الألوان",
+  "عدد الورق": "كمية الورق الفعلي",
+}
+const SUMMARY_LABEL_ORDER = [
+  "عدد الصفحات",
+  "عدد النسخ",
+  "خامة - وزن",
+  "المقاس",
+  "الألوان",
+  "أوجه الطباعة",
+  "كمية الورق الفعلي",
+  "عدد ورق النسخة الواحدة",
+  "النوع",
+  "نوع التجليد",
+  "نوع التغليف",
+  "مقاس التغليف",
+  "الأوجه",
+  "ماكينة الطباعة",
+  "ماكينة السلوفان",
+  "ماكينة التجليد",
+  "ماكينة التغليف",
+  "الماكينة",
+]
+
+function isHiddenSummaryLabel(label: string): boolean {
+  const base = label.trim().replace(/[:：]\s*$/, "")
+  if (SUMMARY_HIDDEN_LABELS.has(base)) return true
+  if (/_id$/i.test(base)) return true
+  if (/^is_[a-z0-9_]+$/i.test(base)) return true
+  return false
+}
+
+function summaryLinesForPart(
+  part: { label?: string; descriptionLines?: Array<{ label: string; value: string }> },
+  hidePrices?: boolean
+): Array<{ label: string; value: string }> {
+  const raw = (part.descriptionLines ?? []).filter((line) => {
+    const value = String(line.value ?? "").trim()
+    if (!value) return false
+    if (isHiddenSummaryLabel(line.label)) return false
+    if (hidePrices && /سعر|كلكة/.test(line.label)) return false
+    return true
+  })
+  const hasFacesText = raw.some((line) => line.label === "أوجه الطباعة (نص)")
+  const hasSlovanFacesText = raw.some((line) => line.label === "الأوجه")
+  const hasCopies = raw.some((line) => line.label === "عدد النسخ")
+  const hasPaperQty = raw.some(
+    (line) => line.label === "كمية الورق الفعلي" || line.label === "عدد الورق"
+  )
+  const mapped = raw
+    .filter((line) => !(hasFacesText && line.label === "أوجه الطباعة"))
+    .filter((line) => !(hasSlovanFacesText && line.label === "أوجه السلوفان"))
+    .filter((line) => !(hasCopies && line.label === "الكمية"))
+    .filter((line) => !(hasPaperQty && line.label === "الكمية الفعلية"))
+    .map((line) => ({
+      label: SUMMARY_LABEL_ALIASES[line.label] ?? line.label,
+      value: String(line.value).trim(),
+    }))
+  const seen = new Set<string>()
+  const unique = mapped.filter((line) => {
+    const key = `${line.label}::${line.value}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  return unique.sort((a, b) => {
+    const ai = SUMMARY_LABEL_ORDER.indexOf(a.label)
+    const bi = SUMMARY_LABEL_ORDER.indexOf(b.label)
+    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi)
+  })
+}
+
+function isWideSummaryLabel(label: string): boolean {
+  return /خامة|مقاس|ماكينة|النوع|تجليد|تغليف|تسعير|كمية الورق|سعر/.test(label)
+}
+
 /** Queued HP DFE job — submitted automatically after the work order saves successfully. */
 export type PendingDfePrintJob = {
   file: File
@@ -280,6 +371,7 @@ export function WorkOrderView2({
   } = useWorkOrderFormOptions(true, priceListOverrides ?? undefined)
 
   const [detailTab, setDetailTab] = useState<"manual" | "files">("files")
+  const [machinesSectionOpen, setMachinesSectionOpen] = useState(false)
   const [entries, setEntries] = useState<View2FileEntry[]>([])
   const [generalSpecs, setGeneralSpecs] = useState<View2GeneralSpecs>(EMPTY_GENERAL_SPECS)
   const [sizeError, setSizeError] = useState<string | null>(null)
@@ -1180,7 +1272,12 @@ export function WorkOrderView2({
         const lines: { label: string; value: string }[] = [
           { label: "الملف", value: entry.file.name },
           { label: "نوع التغليف", value: price.packagingLabel },
-          { label: "مقاس التغليف", value: entry.packagingSizeId },
+          {
+            label: "مقاس التغليف",
+            value:
+              packagingSizeOptionsList.find((o) => o.value === entry.packagingSizeId)?.label ??
+              entry.packagingSizeId,
+          },
           { label: "عدد النسخ", value: String(entry.quantity) },
           {
             label: "سعر التغليف (حسب الكمية)",
@@ -1235,6 +1332,7 @@ export function WorkOrderView2({
         requestAnimationFrame(() => scrollToErrorTarget(filesZoneRef.current))
       } else if (validation.sharedFirst) {
         setUploadZoneError(null)
+        setMachinesSectionOpen(true)
         requestAnimationFrame(() => scrollToErrorTarget(machinesBarRef.current))
       } else if (validation.firstEntryId && validation.firstField) {
         setUploadZoneError(null)
@@ -1312,21 +1410,74 @@ export function WorkOrderView2({
         </div>
 
         <div className="p-4 sm:p-5">
-          <Tabs value={detailTab} onValueChange={(v) => setDetailTab(v as "manual" | "files")}>
-            <TabsList className="grid w-full grid-cols-2 mb-4 bg-muted rounded-xl p-1">
-              <TabsTrigger
-                value="manual"
-                className="rounded-lg data-[state=active]:bg-[#4e2775] data-[state=active]:text-white"
-              >
-                يدوي
-              </TabsTrigger>
-              <TabsTrigger
-                value="files"
-                className="rounded-lg data-[state=active]:bg-[#4e2775] data-[state=active]:text-white"
-              >
-                ملفات
-              </TabsTrigger>
-            </TabsList>
+          <Tabs value={detailTab} onValueChange={(v) => setDetailTab(v as "manual" | "files")} dir="rtl">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <TabsList className="grid w-full sm:w-[280px] grid-cols-2 bg-muted rounded-xl p-1">
+                <TabsTrigger
+                  value="manual"
+                  className="rounded-lg data-[state=active]:bg-[#4e2775] data-[state=active]:text-white"
+                >
+                  يدوي
+                </TabsTrigger>
+                <TabsTrigger
+                  value="files"
+                  className="rounded-lg data-[state=active]:bg-[#4e2775] data-[state=active]:text-white"
+                >
+                  ملفات
+                </TabsTrigger>
+              </TabsList>
+
+              {detailTab === "files" && (
+                <div
+                  ref={filesZoneRef}
+                  className={cn(
+                    "flex flex-wrap gap-2 rounded-xl p-1 transition-shadow",
+                    uploadZoneError && "ring-2 ring-red-400 bg-red-50/70"
+                  )}
+                >
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={cn("gap-2", uploadZoneError && "border-red-500 text-red-700")}
+                    onClick={() => {
+                      setUploadZoneError(null)
+                      fileInputRef.current?.click()
+                    }}
+                  >
+                    <Upload className="h-4 w-4" />
+                    رفع ملفات
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={cn("gap-2", uploadZoneError && "border-red-500 text-red-700")}
+                    onClick={() => {
+                      setUploadZoneError(null)
+                      folderInputRef.current?.click()
+                    }}
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                    رفع مجلد
+                  </Button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => void addPdfFiles(e.target.files ?? [])}
+                  />
+                  <input
+                    ref={setFolderInputNode}
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => void addPdfFiles(e.target.files ?? [])}
+                  />
+                </div>
+              )}
+            </div>
 
             <TabsContent value="manual" className="mt-0 space-y-3">
               <p className="text-xs text-muted-foreground">
@@ -1347,54 +1498,6 @@ export function WorkOrderView2({
             </TabsContent>
 
             <TabsContent value="files" className="mt-0 space-y-4">
-              <div
-                ref={filesZoneRef}
-                className={cn(
-                  "flex flex-wrap gap-2 rounded-xl p-2 transition-shadow",
-                  uploadZoneError && "ring-2 ring-red-400 bg-red-50/70"
-                )}
-              >
-                <Button
-                  type="button"
-                  variant="outline"
-                  className={cn("gap-2", uploadZoneError && "border-red-500 text-red-700")}
-                  onClick={() => {
-                    setUploadZoneError(null)
-                    fileInputRef.current?.click()
-                  }}
-                >
-                  <Upload className="h-4 w-4" />
-                  رفع ملفات
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className={cn("gap-2", uploadZoneError && "border-red-500 text-red-700")}
-                  onClick={() => {
-                    setUploadZoneError(null)
-                    folderInputRef.current?.click()
-                  }}
-                >
-                  <FolderOpen className="h-4 w-4" />
-                  رفع مجلد
-                </Button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".pdf,application/pdf"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => void addPdfFiles(e.target.files ?? [])}
-                />
-                <input
-                  ref={setFolderInputNode}
-                  type="file"
-                  accept=".pdf,application/pdf"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => void addPdfFiles(e.target.files ?? [])}
-                />
-              </div>
               <p className="text-xs text-muted-foreground">
                 مواصفات عامة ثم «تطبيق على الكل» (بدون الكميات)، أو تعديل كل ملف على حدة. وجهين يحسب نصف الورق في
                 «صفحات × كمية». يجب اختيار الماكينات حتى يظهر الأمر في تتبع الماكينات.
@@ -1408,7 +1511,7 @@ export function WorkOrderView2({
               <div
                 ref={machinesBarRef}
                 className={cn(
-                  "grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border p-3",
+                  "rounded-xl border overflow-hidden",
                   sharedFieldErrors.printMachineId ||
                     sharedFieldErrors.slovanMachineId ||
                     sharedFieldErrors.bindingMachineId ||
@@ -1417,6 +1520,29 @@ export function WorkOrderView2({
                     : "border-border bg-muted/30"
                 )}
               >
+                <button
+                  type="button"
+                  onClick={() => setMachinesSectionOpen((open) => !open)}
+                  className="w-full flex items-center justify-between gap-3 px-3 py-2.5 text-right hover:bg-muted/50 transition-colors"
+                  aria-expanded={machinesSectionOpen}
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-foreground">الماكينات</p>
+                    <p className="text-[11px] text-muted-foreground truncate">
+                      {printMachineId
+                        ? machines.find((m) => String(m.id) === String(printMachineId))?.name || "تم اختيار ماكينة الطباعة"
+                        : "اختيار ماكينات الطباعة والتشطيب"}
+                    </p>
+                  </div>
+                  <ChevronDown
+                    className={cn(
+                      "h-4 w-4 text-muted-foreground shrink-0 transition-transform",
+                      machinesSectionOpen && "rotate-180"
+                    )}
+                  />
+                </button>
+                {machinesSectionOpen && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 pt-0">
                 <div className="space-y-1">
                   <Label
                     className={cn(
@@ -1563,6 +1689,8 @@ export function WorkOrderView2({
                     <p className="text-[10px] text-red-600">{sharedFieldErrors.packagingMachineId}</p>
                   )}
                 </div>
+                </div>
+                )}
               </div>
 
               {/* General specs → apply to all files (except quantity) */}
@@ -2272,25 +2400,41 @@ export function WorkOrderView2({
       </div>
 
       {/* ── Summary ── */}
-      <div className="border-2 border-emerald-500 rounded-xl bg-white overflow-hidden h-fit xl:sticky xl:top-4">
+      <div className="border-2 border-emerald-500 rounded-xl bg-white h-fit max-h-[calc(100vh-7rem)] overflow-y-auto xl:sticky xl:top-4">
         <div className="px-5 py-3 border-b-2 border-emerald-500 bg-emerald-50">
           <h3 className="text-base font-bold text-foreground">الملخص</h3>
         </div>
-        <div className="p-5 space-y-4 min-h-[160px]">
+        <div className="p-5 pb-24 space-y-4 min-h-[160px]">
           {detailTab === "files" && entries.length > 0 && !hidePrices && (
             <div className="rounded-lg bg-muted/50 px-3 py-2 space-y-1">
               <p className="text-xs text-muted-foreground">مجموع الملفات الحالية (قبل الإضافة)</p>
               <p className="text-lg font-bold tabular-nums text-foreground">{filesSum.toFixed(2)} ج.م</p>
-              <ul className="mt-2 space-y-1 max-h-40 overflow-y-auto">
+              <ul className="mt-2 space-y-2 max-h-56 overflow-y-auto">
                 {pricedLines.map(({ entry, price }) => (
-                  <li
-                    key={entry.id}
-                    className="flex justify-between gap-2 text-xs text-muted-foreground"
-                  >
-                    <span className="truncate" title={entry.file.name}>
-                      {entry.file.name}
-                    </span>
-                    <span className="tabular-nums shrink-0">{price.lineTotal.toFixed(2)}</span>
+                  <li key={entry.id} className="rounded-md bg-white/70 px-2 py-1.5 space-y-1">
+                    <div className="flex justify-between gap-2 text-xs text-foreground">
+                      <span className="truncate font-medium" title={entry.file.name}>
+                        {entry.file.name}
+                      </span>
+                      <span className="tabular-nums shrink-0">{price.lineTotal.toFixed(2)}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {entry.pages ?? "—"} صفحة
+                      </span>
+                      <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {entry.quantity} نسخة
+                      </span>
+                      <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {price.sheets} ورقة
+                      </span>
+                      <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {price.colorLabel}
+                      </span>
+                      <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground truncate max-w-full">
+                        {price.materialLabel}
+                      </span>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -2304,39 +2448,78 @@ export function WorkOrderView2({
                 لا توجد بنود مضافة بعد.
               </p>
             ) : (
-              <ul className="space-y-2">
-                {orderItemsSummary.map((item) => (
+              <ul className="space-y-3">
+                {orderItemsSummary.map((item, itemIndex) => (
                   <li
                     key={item.id}
-                    className="rounded-lg border border-border px-3 py-2 flex items-start justify-between gap-2"
+                    className="rounded-xl border border-border bg-muted/20 overflow-hidden"
                   >
-                    <div className="min-w-0 space-y-0.5">
-                      {item.sections.map((sec, i) => (
-                        <p key={i} className="text-xs text-foreground truncate">
-                          {sec.sectionTitle}
-                          <span className="text-muted-foreground">
-                            {" "}
-                            ({sec.parts.length} جزء)
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-white">
+                      <p className="text-xs font-semibold text-foreground">بند {itemIndex + 1}</p>
+                      <div className="flex items-center gap-1">
+                        {!hidePrices && (
+                          <span className="text-xs font-bold tabular-nums text-foreground">
+                            {item.itemTotal.toFixed(2)} ج.م
                           </span>
-                        </p>
-                      ))}
-                      {!hidePrices && (
-                        <p className="text-sm font-semibold tabular-nums">
-                          {item.itemTotal.toFixed(2)} ج.م
-                        </p>
-                      )}
+                        )}
+                        {onDeleteOrderItem && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 shrink-0 text-red-600"
+                            onClick={() => onDeleteOrderItem(item.id)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                    {onDeleteOrderItem && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 shrink-0 text-red-600"
-                        onClick={() => onDeleteOrderItem(item.id)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    )}
+                    <div className="p-2.5 space-y-2">
+                      {item.sections.map((sec, i) => (
+                        <div key={i} className="space-y-1.5">
+                          <p className="text-[11px] font-semibold text-[#4e2775]">{sec.sectionTitle}</p>
+                          {sec.parts.map((part, pi) => {
+                            const lines = summaryLinesForPart(part, hidePrices)
+                            return (
+                              <div key={pi} className="rounded-lg border border-border/80 bg-white px-2.5 py-2 space-y-2">
+                                <div className="flex items-start justify-between gap-2">
+                                  <p className="text-xs font-semibold text-foreground break-all">{part.label}</p>
+                                  {!hidePrices && (
+                                    <span className="text-[11px] font-semibold tabular-nums shrink-0">
+                                      {Number(part.total || 0).toFixed(2)} ج.م
+                                    </span>
+                                  )}
+                                </div>
+                                {lines.length > 0 ? (
+                                  <dl className="grid grid-cols-2 gap-1.5">
+                                    {lines.map((line) => (
+                                      <div
+                                        key={`${line.label}-${line.value}`}
+                                        className={cn(
+                                          "rounded-md bg-[#f7f3fb] px-2 py-1 min-w-0",
+                                          isWideSummaryLabel(line.label) && "col-span-2"
+                                        )}
+                                      >
+                                        <dt className="text-[10px] text-muted-foreground">{line.label}</dt>
+                                        <dd className="text-[11px] font-semibold text-foreground break-words">{line.value}</dd>
+                                      </div>
+                                    ))}
+                                  </dl>
+                                ) : (
+                                  <p className="text-[11px] text-muted-foreground">
+                                    الكمية: {part.quantity}
+                                  </p>
+                                )}
+                                {part.notes ? (
+                                  <p className="text-[11px] text-muted-foreground">ملاحظات: {part.notes}</p>
+                                ) : null}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ))}
+                    </div>
                   </li>
                 ))}
               </ul>

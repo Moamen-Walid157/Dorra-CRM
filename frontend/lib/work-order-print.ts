@@ -3,9 +3,10 @@
  * cashier receipt is a clean thermal-style layout (no watermark).
  */
 import type { WorkOrder, WorkOrderSection } from "./api"
-import { companySettingApi } from "./api"
+import { companySettingApi, serviceGroupsApi } from "./api"
 import { hideWorkOrderDescriptionLine } from "./work-order-description-filters"
 import { printHtmlAuto } from "@/lib/qz-tray-print"
+import { printCashierReceiptHtml } from "@/lib/cashier-print-agent"
 import { brandLogoAbsoluteUrl, BRAND_LOGO_PATH } from "@/lib/brand"
 import JsBarcode from "jsbarcode"
 
@@ -214,6 +215,63 @@ function escHtml(str: string): string {
     .replace(/"/g, "&quot;")
 }
 
+function receiptHiddenDetail(label: string | undefined): boolean {
+  const base = String(label ?? "")
+    .trim()
+    .replace(/[:：]\s*$/, "")
+  const ascii = base.toLowerCase()
+  if (
+    ascii === "machine_id" ||
+    ascii === "printer_group_id" ||
+    ascii === "product_id" ||
+    ascii === "part_index" ||
+    ascii === "pipeline_stage" ||
+    base === "الملف" ||
+    base === "تكلفة تلقائية"
+  ) {
+    return true
+  }
+  return /^is_[a-z0-9_]+$/.test(ascii)
+}
+
+function isOpaqueServiceLabel(label: string): boolean {
+  return /^s-\d+$/i.test(label.trim())
+}
+
+/** Existing orders may store the service key instead of its customer-facing name. */
+async function resolveReceiptServiceLabels(order: WorkOrder): Promise<WorkOrder> {
+  const needsLookup = (order.sections ?? []).some((section) =>
+    (section.parts ?? []).some((part) => isOpaqueServiceLabel(String(part.label ?? "")))
+  )
+  if (!needsLookup) return order
+  try {
+    const res = await serviceGroupsApi.getAll()
+    if (!res.success || !Array.isArray(res.data)) return order
+    const names = new Map<string, string>()
+    for (const group of res.data) {
+      for (const service of group.services ?? []) {
+        const name = String(service.name ?? "").trim()
+        if (!name) continue
+        if (service.value) names.set(String(service.value), name)
+        names.set(String(service.id), name)
+      }
+    }
+    return {
+      ...order,
+      sections: (order.sections ?? []).map((section) => ({
+        ...section,
+        parts: (section.parts ?? []).map((part) => {
+          const label = String(part.label ?? "").trim()
+          const resolved = names.get(label)
+          return resolved ? { ...part, label: resolved } : part
+        }),
+      })),
+    }
+  } catch {
+    return order
+  }
+}
+
 function formatReceiptAddressLines(address: string): { line1: string; line2: string } {
   const parts = address
     .split(",")
@@ -259,27 +317,78 @@ function buildCashierReceiptPrintHtml(order: WorkOrder, company: ReceiptCompanyI
     hour12: true,
   })
 
-  const lineItems = (order.sections ?? []).map((section) => ({
-    name: section.sectionTitle || "—",
-    price: (section.parts ?? []).reduce((sum, p) => sum + Number(p.total ?? 0), 0),
-  }))
-
+  const sections = order.sections ?? []
   const total =
-    lineItems.length > 0
-      ? lineItems.reduce((s, l) => s + l.price, 0)
+    sections.length > 0
+      ? sections.reduce(
+          (sum, section) =>
+            sum + (section.parts ?? []).reduce((partSum, part) => partSum + Number(part.total ?? 0), 0),
+          0
+        )
       : Number(order.total ?? 0)
 
   const barcodeValue = String(order.barcode_value ?? order.invoice_number ?? "")
   const barcodeSvg = receiptBarcodeSvgFragment(barcodeValue)
 
-  const itemsHtml = lineItems
-    .map(
-      (item) => `
-    <div class="item-row">
-      <span class="item-name">${escHtml(item.name)}</span>
-      <span class="item-price">${item.price.toFixed(2)} EGP</span>
+  const itemsHtml = sections
+    .map((section) => {
+      const sectionTotal = (section.parts ?? []).reduce((sum, part) => sum + Number(part.total ?? 0), 0)
+      const parts = section.parts ?? []
+      const partsHtml = parts
+        .map((part) => {
+          const label = String(part.label ?? "").trim()
+          const showLabel =
+            label !== "" &&
+            label !== String(section.sectionTitle ?? "").trim() &&
+            !isOpaqueServiceLabel(label)
+          const detailLines = (part.descriptionLines ?? []).filter(
+            (line) => !receiptHiddenDetail(line.label) && String(line.value ?? "").trim() !== ""
+          )
+          const details = detailLines
+            .map(
+              (line) =>
+                `<div class="item-detail"><span>${escHtml(String(line.label ?? "").replace(/[:：]\s*$/, ""))}</span><span>${escHtml(String(line.value ?? ""))}</span></div>`
+            )
+            .join("")
+          const qty = Number(part.quantity ?? 0)
+          const unit = Number(part.unitPrice ?? 0)
+          const hasQtyDetail = detailLines.some((line) => {
+            const label = String(line.label ?? "").trim()
+            return label === "الكمية" || label === "عدد النسخ"
+          })
+          const qtyLine =
+            qty > 0 && !hasQtyDetail
+              ? `<div class="item-detail"><span>الكمية</span><span>${escHtml(String(qty))}</span></div>`
+              : ""
+          const unitLine =
+            unit > 0
+              ? `<div class="item-detail"><span>سعر الوحدة</span><span>${unit.toFixed(2)} EGP</span></div>`
+              : ""
+          const notes = String(part.notes ?? "").trim()
+          const notesLine =
+            notes !== ""
+              ? `<div class="item-detail"><span>ملاحظات</span><span>${escHtml(notes)}</span></div>`
+              : ""
+          return `
+      <div class="item-part">
+        ${showLabel ? `<div class="item-part-title">${escHtml(label)}</div>` : ""}
+        ${details}
+        ${qtyLine}
+        ${unitLine}
+        ${notesLine}
+        ${parts.length > 1 ? `<div class="item-part-total">${Number(part.total ?? 0).toFixed(2)} EGP</div>` : ""}
+      </div>`
+        })
+        .join("")
+      return `
+    <div class="item-block">
+      <div class="item-row">
+        <span class="item-name">${escHtml(section.sectionTitle || "—")}</span>
+        <span class="item-price">${sectionTotal.toFixed(2)} EGP</span>
+      </div>
+      ${partsHtml}
     </div>`
-    )
+    })
     .join("")
 
   const { line1, line2 } = formatReceiptAddressLines(company.address)
@@ -332,11 +441,13 @@ function buildCashierReceiptPrintHtml(order: WorkOrder, company: ReceiptCompanyI
     }
 
     .logo-wrap img {
-      max-width: 200px;
-      width: 100%;
+      max-width: 112px;
+      max-height: 64px;
+      width: auto;
       height: auto;
       display: block;
       margin: 0 auto 8px;
+      object-fit: contain;
     }
 
     .logo-text {
@@ -402,6 +513,53 @@ function buildCashierReceiptPrintHtml(order: WorkOrder, company: ReceiptCompanyI
       white-space: nowrap;
       direction: ltr;
       flex-shrink: 0;
+      font-family: 'Courier New', Courier, monospace;
+    }
+    .item-block {
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px dotted #ddd;
+    }
+    .item-block:last-child {
+      border-bottom: none;
+      margin-bottom: 0;
+      padding-bottom: 0;
+    }
+    .item-part {
+      margin: 4px 0 0;
+      padding: 6px 8px;
+      background: #fafafa;
+      border-radius: 4px;
+    }
+    .item-part-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: #111;
+      margin-bottom: 4px;
+      direction: rtl;
+      word-break: break-word;
+    }
+    .item-detail {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: #333;
+      line-height: 1.55;
+      direction: rtl;
+    }
+    .item-detail span:last-child {
+      text-align: left;
+      direction: rtl;
+      font-weight: 600;
+      color: #111;
+    }
+    .item-part-total {
+      margin-top: 4px;
+      text-align: left;
+      direction: ltr;
+      font-size: 11px;
+      font-weight: 700;
       font-family: 'Courier New', Courier, monospace;
     }
 
@@ -519,14 +677,19 @@ function buildCashierReceiptPrintHtml(order: WorkOrder, company: ReceiptCompanyI
 }
 
 async function printCashierReceiptInternal(order: WorkOrder, company: ReceiptCompanyInfo): Promise<void> {
-  const html = buildCashierReceiptPrintHtml(order, company)
-  await printHtmlAuto(html, { jobName: `Dorra — إيصال ${order.invoice_number ?? order.id}` })
+  const resolved = await resolveReceiptServiceLabels(order)
+  const html = buildCashierReceiptPrintHtml(resolved, company)
+  await printCashierReceiptHtml(html)
 }
 
 /** Same layout as print from history; prefers QZ Tray (no browser print dialog). Browser-only fallback still shows the OS print UI. */
 export function printReceipt(order: WorkOrder): void {
   if (typeof window === "undefined") return
-  void printCashierReceiptInternal(order, { ...COMPANY_INFO })
+  void printCashierReceiptInternal(order, { ...COMPANY_INFO }).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : "تعذر طباعة إيصال الكاشير"
+    const w = window as Window & { showToast?: (m: string, t?: string) => void }
+    w.showToast?.(message, "error")
+  })
 }
 
 /** طباعة إيصال الكاشير — إعدادات الشركة من الـ API عند الإمكان؛ QZ يطبع بصمت عند التفعيل. */

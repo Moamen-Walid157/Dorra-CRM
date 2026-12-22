@@ -102,6 +102,7 @@ use App\Http\Controllers\MachinePrintJobController;
 use App\Http\Controllers\WorkOrderItemController;
 use App\Http\Controllers\MainInventoryController;
 use App\Http\Controllers\InventoryStandController;
+use App\Http\Controllers\CashierPrintController;
 
 /*
 |--------------------------------------------------------------------------
@@ -169,6 +170,14 @@ Route::post('/public/work-orders/delivery-handoff/{token}', [\App\Http\Controlle
 Route::post('/public/work-orders/delivery-handoff-by-done/{token}', [\App\Http\Controllers\WorkOrderItemScanController::class, 'deliveryHandoffByDoneBarcode'])
     ->where('token', '[A-Za-z]{2}-[A-Za-z0-9]+');
 Route::get('/public/items/by-barcode/{token}',  [\App\Http\Controllers\WorkOrderItemScanController::class, 'lookupBarcode']);
+
+// Cashier print agent: pairing and heartbeat use the agent token, not the user session.
+Route::get('/cashier-print/install/{pair}', [CashierPrintController::class, 'install'])
+    ->where('pair', '[A-Za-z0-9]+');
+Route::get('/cashier-print/agent.ps1', [CashierPrintController::class, 'agentScript']);
+Route::post('/cashier-print/pair', [CashierPrintController::class, 'pair']);
+Route::post('/cashier-print/agent/heartbeat', [CashierPrintController::class, 'heartbeat']);
+Route::post('/cashier-print/agent/printers/{printer}/probe', [CashierPrintController::class, 'reportProbe']);
 
 // Protected routes
 Route::middleware('auth:sanctum')->group(function () {
@@ -461,6 +470,17 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/{id}', [TaxRateController::class, 'show']);
         Route::put('/{id}', [TaxRateController::class, 'update']);
         Route::delete('/{id}', [TaxRateController::class, 'destroy']);
+    });
+
+    Route::prefix('cashier-print')->group(function () {
+        Route::get('/agents', [CashierPrintController::class, 'index']);
+        Route::post('/agents', [CashierPrintController::class, 'store']);
+        Route::post('/agents/{agent}/pairing', [CashierPrintController::class, 'refreshPairing']);
+        Route::delete('/agents/{agent}', [CashierPrintController::class, 'destroy']);
+        Route::post('/agents/{agent}/printers', [CashierPrintController::class, 'storePrinter']);
+        Route::post('/printers/{printer}/default', [CashierPrintController::class, 'setDefaultPrinter']);
+        Route::post('/printers/{printer}/probe', [CashierPrintController::class, 'probePrinter']);
+        Route::delete('/printers/{printer}', [CashierPrintController::class, 'destroyPrinter']);
     });
 
     // Company Settings routes

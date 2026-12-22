@@ -52,7 +52,7 @@ export async function reprintOperationBarcodes(workOrderId: number): Promise<boo
   return false
 }
 
-/** طباعة إيصال الكاشير: QZ Tray يطبع بصمت عند التفعيل؛ وإلا حوار الطباعة الافتراضي للمتصفح. */
+/** طباعة إيصال الكاشير عبر وكيل الطباعة المحلي وطابعة الكاشير. */
 export async function openWorkOrderPdfAuthenticatedTab(workOrderId: number): Promise<void> {
   if (typeof window === 'undefined') return
   const w = window as unknown as { showToast?: (m: string, t?: string) => void }
@@ -63,8 +63,11 @@ export async function openWorkOrderPdfAuthenticatedTab(workOrderId: number): Pro
   }
   try {
     await printWorkOrderReceiptWithCashier(detail.data, { companyName: 'دراء للطباعة' })
-  } catch {
-    w.showToast?.('تعذر إرسال أمر الطباعة — تحقق من QZ Tray أو إعدادات الطابعة', 'error')
+  } catch (error) {
+    const message = error instanceof Error && error.message
+      ? error.message
+      : 'تعذر طباعة الإيصال — تحقق من وكيل طباعة الكاشير والطابعة'
+    w.showToast?.(message, 'error')
   }
 }
 

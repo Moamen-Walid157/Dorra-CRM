@@ -263,3 +263,29 @@ body {
   will-change: transform;
   animation: wo-news-scroll var(--wo-news-duration, 55s) linear infinite;
 }
+
+/* ─── Work order save success check ─── */
+.wo-success-pop {
+  animation: wo-success-pop 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.wo-success-circle {
+  stroke-dasharray: 151;
+  stroke-dashoffset: 151;
+  animation: wo-success-circle 0.55s ease-out 0.08s forwards;
+}
+.wo-success-check {
+  stroke-dasharray: 36;
+  stroke-dashoffset: 36;
+  animation: wo-success-check 0.35s ease-out 0.48s forwards;
+}
+@keyframes wo-success-pop {
+  0% { transform: scale(0.55); opacity: 0; }
+  70% { transform: scale(1.08); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes wo-success-circle {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes wo-success-check {
+  to { stroke-dashoffset: 0; }
+}

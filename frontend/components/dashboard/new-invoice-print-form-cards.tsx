@@ -1472,6 +1472,7 @@ function NewInvoicePrintFormInner({
       const pm = machineByStepType["طباعة"] ?? null
       const printMachineDisplayName = pm?.name ?? routeLabel ?? "—"
       const printDescriptionLines: { label: string; value: string }[] = [
+        { label: "عدد الصفحات", value: String(pages) },
         { label: "خامة - وزن", value: materialWeightValue },
         { label: "المقاس", value: sizeLabelPrint },
         { label: "سعر الورقة (الخامة)", value: `${matUnit.toFixed(2)} ج.م` },
@@ -1544,6 +1545,7 @@ function NewInvoicePrintFormInner({
         const total = copyUnit * copies
         const pmOnly = machineByStepType["طباعة"] ?? null
         const lines: { label: string; value: string }[] = [
+          { label: "عدد الصفحات", value: String(pages) },
           { label: "الماكينة", value: entryName },
           {
             label: "كلكة لكل ورقة",

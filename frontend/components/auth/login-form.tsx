@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { authApi } from "@/lib/api"
+import { isDashboardPathname } from "@/lib/dashboard-route"
 import { useRouter } from "next/navigation"
 import Image from "next/image"
 import { Lock, Mail, Eye, EyeOff } from "lucide-react"
@@ -25,7 +26,8 @@ export function LoginForm() {
       const response = await authApi.login(formData)
       if (response.success) {
         await new Promise(resolve => setTimeout(resolve, 100))
-        window.location.href = "/"
+        const nextPath = window.location.pathname
+        window.location.href = isDashboardPathname(nextPath) ? nextPath : "/"
       } else {
         const firstError = response.errors
           ? Object.values(response.errors).flat()[0]
