@@ -34,16 +34,40 @@ export function invalidateQzSigningCache(): void {
   securityConfigured = false
 }
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 async function probeQzSigningOnce(): Promise<
   "ok" | "unauthorized" | "no_signing" | "error"
 > {
   if (qzAvailableCache === true) return "ok"
 
-  const r = await fetch("/api/qz/certificate", {
-    method: "GET",
-    headers: authHeaders(),
-    cache: "no-store",
-  })
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null
+  const abortTimer = controller ? setTimeout(() => controller.abort(), 2500) : null
+  let r: Response
+  try {
+    r = await fetch("/api/qz/certificate", {
+      method: "GET",
+      headers: authHeaders(),
+      cache: "no-store",
+      signal: controller?.signal,
+    })
+  } catch {
+    return "error"
+  } finally {
+    if (abortTimer) clearTimeout(abortTimer)
+  }
 
   if (r.status === 401) return "unauthorized"
   if (r.status === 503) {
@@ -178,7 +202,11 @@ export async function printHtmlWithQzTray(
     configureQzSecurity(qz)
 
     if (!qz.websocket.isActive()) {
-      await qz.websocket.connect()
+      await withTimeout(
+        qz.websocket.connect({ retries: 0, delay: 0 }),
+        1800,
+        "QZ Tray connection timed out"
+      )
     }
 
     const explicitPrinter = resolvePrinterName()

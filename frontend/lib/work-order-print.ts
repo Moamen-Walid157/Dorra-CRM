@@ -31,9 +31,33 @@ type ReceiptCompanyInfo = {
 /** Brand mark from `public/logo.png` — resolved to a data URL before print/PDF. */
 const DEFAULT_LOGO_DATA_URL = BRAND_LOGO_PATH
 
+let cachedLogoDataUrl: string | null = null
+let cachedCompanyInfo: ReceiptCompanyInfo | null = null
+
+export async function prefetchCashierReceiptAssets(): Promise<void> {
+  await Promise.all([
+    resolveLogoUrl(brandLogoAbsoluteUrl()).then((url) => {
+      cachedLogoDataUrl = url
+    }),
+    companySettingApi.get().then((res) => {
+      if (!res.success || !res.data) return
+      const d = res.data
+      cachedCompanyInfo = {
+        name: d.name?.trim() || COMPANY_INFO.name,
+        phone: d.phone?.trim() || COMPANY_INFO.phone,
+        email: d.email?.trim() || COMPANY_INFO.email,
+        address: d.address?.trim() || COMPANY_INFO.address,
+      }
+    }).catch(() => undefined),
+  ])
+}
+
 /** If URL is external, fetch and return as data URL; otherwise return as-is */
 async function resolveLogoUrl(url: string): Promise<string> {
   if (url.startsWith("data:")) return url
+  if (cachedLogoDataUrl && (url === BRAND_LOGO_PATH || url === brandLogoAbsoluteUrl())) {
+    return cachedLogoDataUrl
+  }
   const fetchUrl =
     url.startsWith("/") && typeof window !== "undefined"
       ? `${window.location.origin}${url}`
@@ -49,6 +73,9 @@ async function resolveLogoUrl(url: string): Promise<string> {
       reader.onload = () => resolve(String(reader.result))
       reader.onerror = () => reject(new Error("Logo read failed"))
       reader.readAsDataURL(blob)
+    }).then((dataUrl) => {
+      if (url === BRAND_LOGO_PATH || url === brandLogoAbsoluteUrl()) cachedLogoDataUrl = dataUrl
+      return dataUrl
     })
   } catch {
     return fetchUrl
@@ -694,20 +721,23 @@ export async function printWorkOrderReceiptWithCashier(
 ): Promise<void> {
   if (typeof window === "undefined") return
   void options
-  let company: ReceiptCompanyInfo = { ...COMPANY_INFO }
-  try {
-    const res = await companySettingApi.get()
-    if (res.success && res.data) {
-      const d = res.data
-      company = {
-        name: d.name?.trim() || COMPANY_INFO.name,
-        phone: d.phone?.trim() || COMPANY_INFO.phone,
-        email: d.email?.trim() || COMPANY_INFO.email,
-        address: d.address?.trim() || COMPANY_INFO.address,
+  let company: ReceiptCompanyInfo = cachedCompanyInfo ?? { ...COMPANY_INFO }
+  if (!cachedCompanyInfo) {
+    try {
+      const res = await companySettingApi.get()
+      if (res.success && res.data) {
+        const d = res.data
+        company = {
+          name: d.name?.trim() || COMPANY_INFO.name,
+          phone: d.phone?.trim() || COMPANY_INFO.phone,
+          email: d.email?.trim() || COMPANY_INFO.email,
+          address: d.address?.trim() || COMPANY_INFO.address,
+        }
+        cachedCompanyInfo = company
       }
+    } catch {
+      /* use COMPANY_INFO */
     }
-  } catch {
-    /* use COMPANY_INFO */
   }
   await printCashierReceiptInternal(order, company)
 }

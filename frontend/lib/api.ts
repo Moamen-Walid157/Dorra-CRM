@@ -135,7 +135,11 @@ class ApiClient {
   }
 
   /** POST with FormData (e.g. file upload). Does not set Content-Type so browser sets multipart boundary. */
-  async postFormData<T>(endpoint: string, formData: FormData): Promise<ApiResponse<T>> {
+  async postFormData<T>(
+    endpoint: string,
+    formData: FormData,
+    onProgress?: (percent: number) => void
+  ): Promise<ApiResponse<T>> {
     const url = `${this.baseURL}${endpoint}`
     const headers: Record<string, string> = {
       'Accept': 'application/json',
@@ -144,6 +148,58 @@ class ApiClient {
       const token = localStorage.getItem('auth_token')
       if (token) headers['Authorization'] = `Bearer ${token}`
     }
+
+    const parseBody = (raw: string, ok: boolean, status: number, statusText: string): ApiResponse<T> => {
+      let parsed: any = null
+      try {
+        parsed = raw ? JSON.parse(raw) : null
+      } catch {
+        parsed = null
+      }
+      if (!ok) {
+        return {
+          success: false,
+          message: parsed?.message || `HTTP ${status}: ${statusText}`,
+          errors: parsed?.errors,
+          item: typeof parsed?.item === 'string' ? parsed.item : undefined,
+          available: typeof parsed?.available === 'number' ? parsed.available : undefined,
+          required: typeof parsed?.required === 'number' ? parsed.required : undefined,
+        }
+      }
+      if (!parsed) {
+        return { success: false, message: 'Invalid JSON response from server' }
+      }
+      return {
+        success: true,
+        data: parsed.data || parsed,
+        message: parsed.message,
+      }
+    }
+
+    if (onProgress && typeof XMLHttpRequest !== 'undefined') {
+      return await new Promise<ApiResponse<T>>((resolve) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('POST', url)
+        Object.entries(headers).forEach(([key, value]) => xhr.setRequestHeader(key, value))
+        xhr.upload.onprogress = (event) => {
+          if (!event.lengthComputable || event.total <= 0) return
+          onProgress(Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100))))
+        }
+        xhr.onload = () => {
+          if (xhr.status === 401 && typeof window !== 'undefined') {
+            localStorage.removeItem('auth_token')
+            window.dispatchEvent(new CustomEvent('auth:unauthorized'))
+          }
+          onProgress(100)
+          resolve(parseBody(xhr.responseText || '', xhr.status >= 200 && xhr.status < 300, xhr.status, xhr.statusText))
+        }
+        xhr.onerror = () => {
+          resolve({ success: false, message: 'Network error occurred' })
+        }
+        xhr.send(formData)
+      })
+    }
+
     try {
       const response = await fetch(url, {
         method: 'POST',
@@ -964,8 +1020,11 @@ export const workOrderApi = {
   },
 
   /** Create work order with optional PDF file (multipart). PDF is stored in Laravel storage under client name folder. */
-  createWithPdf: async (formData: FormData): Promise<ApiResponse<WorkOrder>> => {
-    return apiClient.postFormData<WorkOrder>('/work-orders', formData)
+  createWithPdf: async (
+    formData: FormData,
+    onProgress?: (percent: number) => void
+  ): Promise<ApiResponse<WorkOrder>> => {
+    return apiClient.postFormData<WorkOrder>('/work-orders', formData, onProgress)
   },
 
   update: async (id: number, data: UpdateWorkOrderData): Promise<ApiResponse<WorkOrder>> => {
@@ -4819,8 +4878,12 @@ export const machineApi = {
   update:      (id: number, data: Partial<Machine>):   Promise<ApiResponse<Machine>>             => apiClient.put<Machine>(`/machines/${id}`, data),
   delete:      (id: number):                            Promise<ApiResponse<void>>                => apiClient.delete<void>(`/machines/${id}`),
   /** Submit PDF to HP Production Pro via JDF hot folder (quantity / faces / colors). */
-  submitPrintJob: (machineId: number, formData: FormData): Promise<ApiResponse<MachinePrintJobResult>> =>
-    apiClient.postFormData<MachinePrintJobResult>(`/machines/${machineId}/print-jobs`, formData),
+  submitPrintJob: (
+    machineId: number,
+    formData: FormData,
+    onProgress?: (percent: number) => void
+  ): Promise<ApiResponse<MachinePrintJobResult>> =>
+    apiClient.postFormData<MachinePrintJobResult>(`/machines/${machineId}/print-jobs`, formData, onProgress),
   testPrintConnection: (machineId: number): Promise<ApiResponse<{ ok: boolean; status: number | null; message: string }>> =>
     apiClient.post<{ ok: boolean; status: number | null; message: string }>(`/machines/${machineId}/print-connection/test`, {}),
 }

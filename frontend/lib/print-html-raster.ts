@@ -209,7 +209,7 @@ export async function renderCashierReceiptToPng(htmlDocument: string): Promise<R
               })
       )
     )
-    await new Promise<void>((r) => setTimeout(() => r(), 180))
+    await new Promise<void>((r) => setTimeout(() => r(), 40))
 
     const receipt = (doc.querySelector(".receipt") as HTMLElement | null) ?? doc.body
     const contentH = Math.min(
@@ -220,7 +220,7 @@ export async function renderCashierReceiptToPng(htmlDocument: string): Promise<R
 
     const html2canvas = (await import("html2canvas")).default
     const canvas = await html2canvas(receipt, {
-      scale: 2,
+      scale: 1,
       useCORS: true,
       allowTaint: true,
       backgroundColor: "#ffffff",
@@ -230,7 +230,7 @@ export async function renderCashierReceiptToPng(htmlDocument: string): Promise<R
       windowWidth: layoutW,
       windowHeight: contentH,
       foreignObjectRendering: false,
-      imageTimeout: 15000,
+      imageTimeout: 4000,
     })
 
     const dataUrl = canvas.toDataURL("image/png")
@@ -241,7 +241,7 @@ export async function renderCashierReceiptToPng(htmlDocument: string): Promise<R
       base64: b64,
       canvasWidthPx: canvas.width,
       canvasHeightPx: canvas.height,
-      scale: 2,
+      scale: 1,
     }
   } catch (e) {
     console.warn("[Dorra] renderCashierReceiptToPng failed:", e)
