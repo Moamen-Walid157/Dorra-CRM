@@ -10,6 +10,8 @@ import { printWorkOrderReceiptWithCashier } from "@/lib/work-order-print"
 import { updateWorkOrderSaveJob } from "@/lib/work-order-save-queue"
 import type { PendingDfePrintJob } from "@/components/dashboard/work-order-view2"
 
+export const WORK_ORDER_HISTORY_PATH = "/operations/work-orders/invoice-history"
+
 export type WorkOrderSaveSnapshot = {
   payload: CreateWorkOrderData
   pdfFile: File | null
@@ -17,6 +19,19 @@ export type WorkOrderSaveSnapshot = {
   jobs: PendingDfePrintJob[]
   asDraft: boolean
   pendingReview?: boolean
+  onCreated?: () => void
+}
+
+function successMessage(snapshot: WorkOrderSaveSnapshot, invoiceNumber?: string, createdStatus?: string): string {
+  if (snapshot.pendingReview || createdStatus === "pending") {
+    return invoiceNumber
+      ? `تم حفظ الفاتورة ${invoiceNumber} — في انتظار اعتماد المحاسب`
+      : "تم حفظ الفاتورة — في انتظار اعتماد المحاسب"
+  }
+  if (snapshot.asDraft || createdStatus === "draft") {
+    return invoiceNumber ? `تم حفظ مسودة أمر الشغل ${invoiceNumber}` : "تم حفظ مسودة أمر الشغل"
+  }
+  return invoiceNumber ? `تم حفظ الفاتورة ${invoiceNumber} بنجاح` : "تم حفظ الفاتورة بنجاح"
 }
 
 function toast(message: string, type: string) {
@@ -168,6 +183,8 @@ export async function runWorkOrderSave(jobId: string, snapshot: WorkOrderSaveSna
   const invoiceNumber = created.invoice_number
   const createdStatus = created.status
   update("تم حفظ أمر الشغل", 40, { invoiceNumber })
+  toast(successMessage(snapshot, invoiceNumber, createdStatus), "success")
+  snapshot.onCreated?.()
 
   const completedSave = !snapshot.asDraft && !snapshot.pendingReview && createdStatus !== "draft" && createdStatus !== "pending"
 
@@ -244,7 +261,6 @@ export async function runWorkOrderSave(jobId: string, snapshot: WorkOrderSaveSna
     }
 
     update("اكتمل الحفظ", 100, { invoiceNumber, status: "done" })
-    toast(res.message || "تم حفظ الفاتورة وبدء التنفيذ بنجاح", "success")
     return
   }
 
@@ -262,10 +278,4 @@ export async function runWorkOrderSave(jobId: string, snapshot: WorkOrderSaveSna
     invoiceNumber,
     status: "done",
   })
-  toast(
-    snapshot.pendingReview || createdStatus === "pending"
-      ? "تم حفظ الفاتورة — في انتظار اعتماد المحاسب"
-      : "تم حفظ أمر الشغل",
-    "success"
-  )
 }

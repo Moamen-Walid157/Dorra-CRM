@@ -38,7 +38,6 @@ import {
 } from "@/components/dashboard/premium-charts"
 import { BrandLoadingScreen } from "@/components/dashboard/intro-overlay"
 import { SectionLoader } from "@/components/ui/section-loader"
-import { ToastContainer } from "@/components/ui/toast"
 import { PermissionProvider, usePermissions } from "@/hooks/use-permissions"
 import { LoginForm } from "@/components/auth/login-form"
 import { EmployeeDashboard } from "@/components/dashboard/employee-dashboard"
@@ -14978,7 +14977,6 @@ function DashboardContent() {
         subtabs={sidebarData.subtabs}
         onSubtab={setActiveSubtab}
       />
-      <ToastContainer />
       <div className="flex flex-col overflow-x-hidden">
         <AdvancedHeader />
         <AdvancedMainTabs

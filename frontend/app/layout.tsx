@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import { WorkOrderSaveDock } from "@/components/dashboard/work-order-save-dock";
+import { ToastContainer } from "@/components/ui/toast";
 import "./globals.css";
 
 const inter = Inter({
@@ -26,6 +27,7 @@ export default function RootLayout({
     <html lang="ar" dir="rtl">
       <body className={`${inter.variable} antialiased`}>
         {children}
+        <ToastContainer />
         <WorkOrderSaveDock />
       </body>
     </html>

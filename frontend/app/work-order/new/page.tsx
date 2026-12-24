@@ -76,7 +76,7 @@ import {
 import { printExecutionBarcodes, printItemBarcodes } from "@/lib/work-order-item-barcodes"
 import { prefetchCashierReceiptAssets, printWorkOrderReceiptWithCashier } from "@/lib/work-order-print"
 import { startWorkOrderSaveJob } from "@/lib/work-order-save-queue"
-import { runWorkOrderSave } from "@/lib/run-work-order-save"
+import { runWorkOrderSave, WORK_ORDER_HISTORY_PATH } from "@/lib/run-work-order-save"
 import { cn } from "@/lib/utils"
 import {
   flattenProductionStepsOrder,
@@ -1284,6 +1284,7 @@ export default function NewWorkOrderPage() {
       localPdfToken: firstLocalPdfToken,
       jobs: asDraft ? [] : jobsSnapshot,
       asDraft,
+      onCreated: () => router.push(WORK_ORDER_HISTORY_PATH),
     })
     return
   }
@@ -1318,6 +1319,7 @@ export default function NewWorkOrderPage() {
       jobs: jobsSnapshot,
       asDraft: false,
       pendingReview: true,
+      onCreated: () => router.push(WORK_ORDER_HISTORY_PATH),
     })
     return
   }
