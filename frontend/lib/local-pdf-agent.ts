@@ -33,8 +33,51 @@ async function agentSupportsFilePick(): Promise<boolean> {
   }
 }
 
+async function refreshLocalAgent(): Promise<void> {
+  const token = localStorage.getItem("auth_token")
+  if (!token) return
+  const base = `${window.location.protocol}//${window.location.hostname}:8000/api`
+  try {
+    await fetch(`${base}/cashier-print/refresh-local-agent`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    })
+  } catch {
+    // The picker falls back to the browser if the local agent stays unavailable.
+  }
+}
+
+async function agentNeedsRefresh(): Promise<boolean> {
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 1500)
+  try {
+    const response = await fetch(`${LOCAL_AGENT_URL}/health`, { signal: controller.signal })
+    if (!response.ok) return true
+    const payload = (await response.json()) as { file_pick?: boolean; agent_rev?: number }
+    return payload.file_pick !== true || Number(payload.agent_rev ?? 0) < 2
+  } catch {
+    return true
+  } finally {
+    window.clearTimeout(timeout)
+  }
+}
+
+async function ensureLocalFileAgent(): Promise<boolean> {
+  if (await agentSupportsFilePick()) {
+    if (await agentNeedsRefresh()) void refreshLocalAgent()
+    return true
+  }
+  await refreshLocalAgent()
+  const deadline = Date.now() + 8000
+  while (Date.now() < deadline) {
+    if (await agentSupportsFilePick()) return true
+    await new Promise((resolve) => window.setTimeout(resolve, 400))
+  }
+  return false
+}
+
 export async function pickLocalPdfs(folder: boolean): Promise<StagedPdfFile[] | "fallback" | "cancelled"> {
-  if (!(await agentSupportsFilePick())) return "fallback"
+  if (!(await ensureLocalFileAgent())) return "fallback"
 
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), 30 * 60 * 1000)

@@ -75,11 +75,8 @@ import {
 } from "@/lib/api"
 import { printExecutionBarcodes, printItemBarcodes } from "@/lib/work-order-item-barcodes"
 import { prefetchCashierReceiptAssets, printWorkOrderReceiptWithCashier } from "@/lib/work-order-print"
-import {
-  WorkOrderSuccessModal,
-  type WorkOrderSaveStep,
-  type WorkOrderSaveStepState,
-} from "@/components/dashboard/work-order-success-modal"
+import { startWorkOrderSaveJob } from "@/lib/work-order-save-queue"
+import { runWorkOrderSave } from "@/lib/run-work-order-save"
 import { cn } from "@/lib/utils"
 import {
   flattenProductionStepsOrder,
@@ -433,12 +430,6 @@ export default function NewWorkOrderPage() {
   const [clientContext, setClientContext] = useState<ClientWorkOrderContext | null>(null)
   /** Modal shown when client balance is insufficient */
   const [showInsufficientBalanceModal, setShowInsufficientBalanceModal] = useState(false)
-  const [saveProgressOpen, setSaveProgressOpen] = useState(false)
-  const [saveProgressSaved, setSaveProgressSaved] = useState(false)
-  const [successInvoiceNumber, setSuccessInvoiceNumber] = useState("")
-  const [saveProgressPercent, setSaveProgressPercent] = useState(0)
-  const [saveProgressLabel, setSaveProgressLabel] = useState("جاري حفظ أمر الشغل")
-  const [saveProgressSteps, setSaveProgressSteps] = useState<WorkOrderSaveStep[]>([])
   /** Holds the fully-built payload + pdf file waiting for user confirmation */
   const pendingSaveRef = useRef<{ payload: CreateWorkOrderData & Record<string, unknown>; pdfFile: File | null; localPdfToken?: string } | null>(null)
   const [inventorySource, setInventorySource] = useState<'company' | 'client'>('company')
@@ -1083,130 +1074,6 @@ export default function NewWorkOrderPage() {
     })
   }, [])
 
-  const setSaveStep = useCallback((key: string, state: WorkOrderSaveStepState) => {
-    setSaveProgressSteps((prev) => prev.map((step) => (step.key === key ? { ...step, state } : step)))
-  }, [])
-
-  const beginSaveProgress = useCallback((steps: WorkOrderSaveStep[], label: string) => {
-    setSaveProgressSaved(false)
-    setSuccessInvoiceNumber("")
-    setSaveProgressPercent(4)
-    setSaveProgressLabel(label)
-    setSaveProgressSteps(steps)
-    setSaveProgressOpen(true)
-  }, [])
-
-  const closeSaveProgress = useCallback(() => {
-    setSaveProgressOpen(false)
-    setSaveProgressSaved(false)
-    setSaveProgressPercent(0)
-    setSaveProgressSteps([])
-  }, [])
-
-  const submitPendingDfeJobs = useCallback(async (
-    workOrderId?: number,
-    onProgress?: (percent: number, label: string) => void
-  ): Promise<void> => {
-    const jobs = pendingDfeJobsRef.current
-    if (jobs.length === 0) return
-
-    let okCount = 0
-    const failures: string[] = []
-    for (let index = 0; index < jobs.length; index++) {
-      const job = jobs[index]!
-      const jobName = job.file.name.replace(/\.pdf$/i, "")
-      const formData = new FormData()
-      if (!job.stagingToken) {
-        formData.append("pdf", job.file, job.file.name)
-      }
-      formData.append("job_name", jobName)
-      formData.append("copies", String(Math.max(1, job.copies)))
-      formData.append("faces", job.faces)
-      formData.append("colors", job.colors || "1")
-      formData.append("submit_mode", job.submitMode || "queue")
-      if (workOrderId && workOrderId > 0) {
-        formData.append("work_order_id", String(workOrderId))
-      }
-      const pages = job.pages != null && job.pages > 0 ? job.pages : null
-      if (pages != null) {
-        // Clicks = عدد الألوان × صفحات الملف × الكمية
-        const colorFactor = (() => {
-          const c = String(job.colors || "1").toLowerCase()
-          if (c === "black" || c === "inkjet" || c === "اسود" || c === "أسود") return 1
-          const n = Number(c)
-          return Number.isFinite(n) && n > 0 ? Math.min(7, Math.floor(n)) : 1
-        })()
-        formData.append("pages", String(pages))
-        formData.append(
-          "estimated_impressions",
-          String(colorFactor * pages * Math.max(1, job.copies))
-        )
-      }
-      try {
-        onProgress?.(
-          Math.round((index / jobs.length) * 100),
-          `جاري نسخ ${job.file.name} إلى الماكينة`
-        )
-        const pages = job.pages != null && job.pages > 0 ? job.pages : undefined
-        const colorFactor = (() => {
-          const c = String(job.colors || "1").toLowerCase()
-          if (c === "black" || c === "inkjet" || c === "اسود" || c === "أسود") return 1
-          const n = Number(c)
-          return Number.isFinite(n) && n > 0 ? Math.min(7, Math.floor(n)) : 1
-        })()
-        const printPayload = {
-          job_name: jobName,
-          copies: Math.max(1, job.copies),
-          faces: job.faces,
-          colors: job.colors || "1",
-          submit_mode: job.submitMode || "queue",
-          pages,
-          estimated_impressions: pages ? colorFactor * pages * Math.max(1, job.copies) : undefined,
-        }
-        let printRes = workOrderId && workOrderId > 0 && index === 0
-          ? await machineApi.submitStoredPrintJob(job.machineId, {
-              work_order_id: workOrderId,
-              ...printPayload,
-            })
-          : null
-        const storedMissing = (printRes?.message || "").includes("غير محفوظ")
-        if ((!printRes || storedMissing) && job.stagingToken) {
-          printRes = await machineApi.submitStagedPrintJob(job.machineId, {
-            staging_token: job.stagingToken,
-            work_order_id: workOrderId && workOrderId > 0 ? workOrderId : undefined,
-            ...printPayload,
-          })
-        } else if (!printRes || storedMissing) {
-          printRes = await machineApi.submitPrintJob(job.machineId, formData, (uploadPct) => {
-            const overall = Math.round(((index + uploadPct / 100) / jobs.length) * 100)
-            onProgress?.(overall, `جاري رفع ${job.file.name} (${uploadPct}%)`)
-          })
-        }
-        if (printRes.success) {
-          onProgress?.(
-            Math.round(((index + 1) / jobs.length) * 100),
-            `تم إرسال ${job.file.name} من الملف المحفوظ`
-          )
-        }
-        if (printRes.success) okCount += 1
-        else failures.push(`${job.file.name}: ${printRes.message || "فشل الإرسال"}`)
-      } catch {
-        failures.push(`${job.file.name}: تعذر الاتصال بخادم الطباعة`)
-      }
-      onProgress?.(Math.round(((index + 1) / jobs.length) * 100), `تم إرسال ${index + 1} من ${jobs.length}`)
-    }
-
-    setPendingDfeJobs([])
-    if (failures.length === 0) {
-      showAppToast(`تم إرسال ${okCount} ملف تلقائياً إلى طابور الطابعة`, "success")
-    } else {
-      showAppToast(
-        `حفظ أمر الشغل تم — إرسال الطابعة: نجح ${okCount}، فشل: ${failures.join(" | ")}`,
-        "warning"
-      )
-    }
-  }, [])
-
   const handleSave = async (asDraft = false) => {
     if (!client?.id) return
     const hasAnyItem =
@@ -1242,18 +1109,6 @@ export default function NewWorkOrderPage() {
     setSaving(true)
     const hasPdf = pdfFiles.length > 0
     const hasDfeJobs = !asDraft && pendingDfeJobsRef.current.length > 0
-    beginSaveProgress(
-      [
-        { key: "save", label: hasPdf ? "حفظ أمر الشغل والملف" : "حفظ أمر الشغل", state: "run" },
-        { key: "execution", label: "بدء التنفيذ", state: asDraft ? "skip" : "wait" },
-        { key: "receipt", label: "طباعة إيصال العميل", state: asDraft ? "skip" : "wait" },
-        { key: "printer", label: "إرسال الملفات للطابعة", state: hasDfeJobs ? "wait" : "skip" },
-        { key: "barcodes", label: "طباعة باركود التنفيذ", state: asDraft ? "skip" : "wait" },
-      ],
-      hasPdf
-        ? (pendingDfeJobsRef.current.some((job) => job.stagingToken) ? "جاري حفظ أمر الشغل ونقل الملف" : "جاري رفع الملف وحفظ أمر الشغل")
-        : "جاري حفظ أمر الشغل"
-    )
 
     const sectionsPayload = normalizeSectionsForWorkOrderApi(allSections)
 
@@ -1415,246 +1270,22 @@ export default function NewWorkOrderPage() {
         localPdfToken: firstLocalPdfToken,
       }
       setSaving(false)
-      closeSaveProgress()
       setShowInsufficientBalanceModal(true)
       return
     }
 
-    if (firstLocalPdfToken) {
-      setSaveProgressLabel("جاري حفظ أمر الشغل ونقل الملف")
-      setSaveProgressPercent(18)
-    } else if (firstPdf) {
-      setSaveProgressLabel("جاري رفع الملف")
-    }
-    let res: Awaited<ReturnType<typeof workOrderApi.create>>
-    let serverWaitTimer: number | null = null
-    try {
-      res = firstLocalPdfToken
-        ? await workOrderApi.create({ ...payload, local_pdf_token: firstLocalPdfToken } as CreateWorkOrderData)
-        : firstPdf
-        ? await workOrderApi.createWithPdf((() => {
-            const formData = new FormData()
-            formData.append("data", JSON.stringify(payload))
-            formData.append("pdf_file", firstPdf, firstPdf.name)
-            return formData
-          })(), (uploadPct) => {
-            setSaveProgressPercent(6 + Math.round(uploadPct * 0.26))
-            setSaveProgressLabel(
-              uploadPct >= 100 ? "جاري معالجة الحفظ على السيرفر" : `جاري رفع الملف (${uploadPct}%)`
-            )
-            if (uploadPct >= 100 && serverWaitTimer == null) {
-              const startedAt = Date.now()
-              serverWaitTimer = window.setInterval(() => {
-                const extra = Math.min(5, Math.floor((Date.now() - startedAt) / 1000))
-                setSaveProgressPercent((prev) => Math.max(prev, 32 + extra))
-              }, 1000)
-            }
-          })
-        : await workOrderApi.create(payload)
-    } catch (error) {
-      setSaving(false)
-      closeSaveProgress()
-      const shown = error instanceof Error ? error.message : "فشل حفظ الفاتورة"
-      setSaveError(shown)
-      showAppToast(shown, "error")
-      return
-    } finally {
-      if (serverWaitTimer != null) window.clearInterval(serverWaitTimer)
-    }
-    if (res.success && res.data) {
-      setStockError(null)
-      const createdId = res.data.id
-      const inv = res.data.invoice_number
-      const createdStatus = res.data.status
-      const completedSave = !asDraft && createdStatus !== "draft" && createdStatus !== "pending"
-      if (!completedSave) setSaving(false)
-      const successShownAt = Date.now()
-      setSaveStep("save", "done")
-      setSaveProgressSaved(true)
-      setSuccessInvoiceNumber(inv)
-      setSaveProgressPercent(38)
-      setSaveProgressLabel("تم حفظ أمر الشغل")
-      if (createdStatus === "pending") {
-        setSaveStep("execution", "skip")
-        setSaveStep("receipt", "skip")
-        setSaveStep("barcodes", "skip")
-      }
-      if (asDraft || createdStatus === "draft") {
-        setSaveStep("execution", "skip")
-        setSaveStep("receipt", "skip")
-        setSaveStep("printer", "skip")
-        setSaveStep("barcodes", "skip")
-      }
-
-      const dfePromise =
-        !asDraft && createdStatus !== "draft" && pendingDfeJobsRef.current.length > 0
-          ? (async () => {
-              setSaveStep("printer", "run")
-              setSaveProgressLabel("جاري نسخ الملف للماكينة")
-              try {
-                await submitPendingDfeJobs(createdId, (pct, label) => {
-                  setSaveProgressPercent(50 + Math.round(pct * 0.3))
-                  setSaveProgressLabel(label)
-                })
-                setSaveStep("printer", "done")
-              } catch {
-                setSaveStep("printer", "fail")
-              }
-            })()
-          : Promise.resolve().then(() => {
-              setPendingDfeJobs([])
-              setSaveStep("printer", "skip")
-            })
-
-      // Backend already starts execution on normal confirmed saves.
-      // Print barcodes from create response; only call /start if somehow still not_started.
-      if (!asDraft && createdStatus !== "pending" && createdStatus !== "draft") {
-        let execData = res.data
-        const alreadyStarted =
-          (execData.execution_status ?? "not_started") !== "not_started" ||
-          Boolean(execData.execution_barcode_start)
-        setSaveStep("execution", alreadyStarted ? "done" : "run")
-        setSaveProgressPercent(44)
-        let startError = ""
-        if (!alreadyStarted) {
-          setSaveProgressLabel("جاري بدء التنفيذ")
-          try {
-            const execRes = await workOrderApi.startExecution(createdId)
-            if (execRes.success && execRes.data) {
-              execData = execRes.data
-            } else if ((execRes.message || "").includes("تم بدء التنفيذ بالفعل")) {
-              const refreshed = await workOrderApi.get(createdId)
-              if (refreshed.data) execData = refreshed.data
-            } else {
-              startError = execRes.message || res.message || ""
-            }
-          } catch (error) {
-            startError = error instanceof Error ? error.message : ""
-          }
-        }
-        const startedOk =
-          (execData.execution_status ?? "not_started") !== "not_started" ||
-          Boolean(execData.execution_barcode_start)
-        setSaveStep("execution", startedOk ? "done" : "fail")
-        showAppToast(
-          startedOk
-            ? res.message || "تم حفظ الفاتورة وبدء التنفيذ بنجاح"
-            : `تم حفظ الفاتورة — تعذر بدء التنفيذ التلقائي${startError ? `: ${startError}` : ""}`,
-          startedOk ? "success" : "warning"
-        )
-
-        // Cashier receipt uses only the local print agent. Barcode jobs stay on QZ
-        // and must not open the browser dialog, which can hit the same receipt printer.
-        const receiptPromise = completedSave
-          ? (async () => {
-              setSaveStep("receipt", "run")
-              setSaveProgressLabel("جاري طباعة إيصال العميل")
-              setSaveProgressPercent((prev) => Math.max(prev, 52))
-              try {
-                const createdOrder = res.data
-                if (!createdOrder) throw new Error("missing-created-order")
-                const fetched =
-                  Array.isArray(createdOrder.sections) && createdOrder.sections.length > 0
-                    ? createdOrder
-                    : ((await workOrderApi.get(createdId)).data ?? createdOrder)
-                await Promise.race([
-                  printWorkOrderReceiptWithCashier(fetched),
-                  new Promise<never>((_, reject) => {
-                    window.setTimeout(() => reject(new Error("receipt-print-timeout")), 15000)
-                  }),
-                ])
-                setSaveStep("receipt", "done")
-              } catch {
-                setSaveStep("receipt", "fail")
-                showAppToast("تم الحفظ — تعذر طباعة إيصال العميل", "warning")
-              }
-            })()
-          : Promise.resolve().then(() => setSaveStep("receipt", "skip"))
-
-        await Promise.all([receiptPromise, dfePromise])
-
-        setSaveStep("barcodes", "run")
-        setSaveProgressLabel("جاري طباعة باركود التنفيذ")
-        setSaveProgressPercent(86)
-        try {
-          if (execData.execution_barcode_start && execData.execution_barcode_done) {
-            await printExecutionBarcodes({
-              invoice_number: execData.invoice_number,
-              barcode_start: execData.execution_barcode_start,
-              barcode_done: execData.execution_barcode_done,
-            }, { allowBrowserFallback: false })
-          } else if (execData.item_barcodes && execData.item_barcodes.length > 0) {
-            const firstStepBars = execData.item_barcodes.filter(
-              (b) => !b.item_status || b.item_status === "pending"
-            )
-            if (firstStepBars.length > 0) {
-              await printItemBarcodes(firstStepBars, { allowBrowserFallback: false })
-            }
-          }
-          setSaveStep("barcodes", "done")
-        } catch {
-          setSaveStep("barcodes", "fail")
-          showAppToast("تم حفظ الفاتورة — تعذر طباعة باركود التنفيذ", "warning")
-        }
-      } else {
-        if (createdStatus === "pending") {
-          showAppToast("تم حفظ الفاتورة — في انتظار اعتماد المحاسب", "success")
-        }
-        await dfePromise
-      }
-
-      setSaveProgressPercent(100)
-      setSaveProgressLabel("اكتمل الحفظ")
-
-      sessionStorage.removeItem(STORAGE_KEY)
-      setOrderItems([])
-      setInventoryDeductions([])
-      setServiceItems([])
-      setSelectedProducts([])
-      setPrintSheetCounts({})
-      setAdditionalParts([])
-      setInvoiceNotes("")
-      setDeliveryDate(new Date().toISOString().split('T')[0])
-      setWithoutFiles(false)
-      setPdfFiles([])
-      setPdfPageCount(null)
-      setSheetDeductQty("")
-      sheetDeductAutoRef.current = true
-      if (typeof window !== "undefined") {
-        localStorage.setItem("lastActiveMainTab", "operations")
-        localStorage.setItem("lastActiveSubtab", "work-orders")
-        localStorage.setItem("lastActiveNestedSubtab", "invoice-history")
-      }
-      if (completedSave) {
-        const remaining = 700 - (Date.now() - successShownAt)
-        if (remaining > 0) await new Promise((resolve) => window.setTimeout(resolve, remaining))
-        router.push("/operations/work-orders/invoice-history")
-        return
-      }
-      router.push(`/work-order/${encodeURIComponent(inv)}?fresh=1&wid=${createdId}`)
-    } else {
-      setSaving(false)
-      closeSaveProgress()
-      const validationHint = formatValidationErrors(res.errors)
-      const stockText = formatStockFailure(res)
-      const shown = stockText ?? validationHint ?? res.message ?? "فشل حفظ الفاتورة"
-      const balanceMsg = `${shown} ${JSON.stringify(res.errors ?? {})}`
-      if (/الرصيد غير كاف|تجاوز حد الائتمان|balance/i.test(balanceMsg)) {
-        pendingSaveRef.current = {
-          payload: payload as CreateWorkOrderData & Record<string, unknown>,
-          pdfFile: firstPdf,
-          localPdfToken: firstLocalPdfToken,
-        }
-        setStockError(null)
-        setSaveError(null)
-        closeSaveProgress()
-        setShowInsufficientBalanceModal(true)
-        return
-      }
-      setStockError(stockText)
-      setSaveError(shown)
-      showAppToast(shown, "error")
-    }
+    const saveJobId = startWorkOrderSaveJob(asDraft ? "حفظ مسودة أمر الشغل" : "حفظ الفاتورة")
+    const jobsSnapshot = pendingDfeJobsRef.current.map((job) => ({ ...job }))
+    resetInvoiceForm()
+    setSaving(false)
+    void runWorkOrderSave(saveJobId, {
+      payload: payload as CreateWorkOrderData,
+      pdfFile: firstPdf,
+      localPdfToken: firstLocalPdfToken,
+      jobs: asDraft ? [] : jobsSnapshot,
+      asDraft,
+    })
+    return
   }
 
   /**
@@ -1669,13 +1300,6 @@ export default function NewWorkOrderPage() {
     pendingSaveRef.current = null
     setSaving(true)
     const { payload: basePayload, pdfFile, localPdfToken } = pending
-    beginSaveProgress(
-      [
-        { key: "save", label: pdfFile ? "حفظ أمر الشغل ورفع الملف" : "حفظ أمر الشغل", state: "run" },
-        { key: "printer", label: "إرسال الملفات للطابعة", state: pendingDfeJobsRef.current.length > 0 ? "wait" : "skip" },
-      ],
-      "جاري حفظ أمر الشغل وترحيله للمحاسب"
-    )
 
     const payload = {
       ...basePayload,
@@ -1683,72 +1307,19 @@ export default function NewWorkOrderPage() {
       pending_reason: 'insufficient_balance' as const,
       pending_note: 'رصيد العميل غير كافٍ — بانتظار مراجعة المحاسب والاعتماد',
     }
-    const res = localPdfToken
-      ? await workOrderApi.create({ ...payload, local_pdf_token: localPdfToken } as CreateWorkOrderData)
-      : pdfFile
-      ? await workOrderApi.createWithPdf((() => {
-          const formData = new FormData()
-          formData.append("data", JSON.stringify(payload))
-          formData.append("pdf_file", pdfFile, pdfFile.name)
-          return formData
-        })(), (uploadPct) => {
-          setSaveProgressPercent(8 + Math.round(uploadPct * 0.4))
-          setSaveProgressLabel(
-            uploadPct >= 100 ? "جاري معالجة الحفظ على السيرفر" : `جاري رفع الملف (${uploadPct}%)`
-          )
-        })
-      : await workOrderApi.create(payload as CreateWorkOrderData)
-
+    const saveJobId = startWorkOrderSaveJob("حفظ الفاتورة")
+    const jobsSnapshot = pendingDfeJobsRef.current.map((job) => ({ ...job }))
+    resetInvoiceForm()
     setSaving(false)
-    if (res.success && res.data) {
-      setStockError(null)
-      const createdId = res.data.id
-      const inv = res.data.invoice_number
-      setSaveStep("save", "done")
-      setSaveProgressSaved(true)
-      setSuccessInvoiceNumber(inv)
-      setSaveProgressPercent(55)
-      showAppToast("تم حفظ أمر الشغل وترحيله للمحاسب — في انتظار المراجعة والتنفيذ", "success")
-      // Still queue print jobs so production can start once approved / operator loads held jobs.
-      if (pendingDfeJobsRef.current.length > 0) {
-        setSaveStep("printer", "run")
-        await submitPendingDfeJobs(createdId, (pct, label) => {
-          setSaveProgressPercent(55 + Math.round(pct * 0.4))
-          setSaveProgressLabel(label)
-        })
-        setSaveStep("printer", "done")
-      }
-      setSaveProgressPercent(100)
-      setSaveProgressLabel("اكتمل الحفظ")
-      sessionStorage.removeItem(STORAGE_KEY)
-      setOrderItems([])
-      setInventoryDeductions([])
-      setServiceItems([])
-      setSelectedProducts([])
-      setPrintSheetCounts({})
-      setAdditionalParts([])
-      setInvoiceNotes("")
-      setDeliveryDate(new Date().toISOString().split('T')[0])
-      setWithoutFiles(false)
-      setPdfFiles([])
-      setPdfPageCount(null)
-      setSheetDeductQty("")
-      sheetDeductAutoRef.current = true
-      if (typeof window !== "undefined") {
-        localStorage.setItem("lastActiveMainTab", "pending-work-orders")
-        localStorage.removeItem("lastActiveSubtab")
-        localStorage.removeItem("lastActiveNestedSubtab")
-      }
-      router.push(`/work-order/${encodeURIComponent(inv)}?fresh=1&wid=${createdId}`)
-    } else {
-      closeSaveProgress()
-      const validationHint = formatValidationErrors(res.errors)
-      const stockText = formatStockFailure(res)
-      const shown = stockText ?? validationHint ?? res.message ?? "فشل حفظ الفاتورة"
-      setStockError(stockText)
-      setSaveError(shown)
-      showAppToast(shown, "error")
-    }
+    void runWorkOrderSave(saveJobId, {
+      payload: payload as CreateWorkOrderData,
+      pdfFile,
+      localPdfToken: localPdfToken || "",
+      jobs: jobsSnapshot,
+      asDraft: false,
+      pendingReview: true,
+    })
+    return
   }
 
   const printItemCount = orderItems.length
@@ -3183,15 +2754,6 @@ export default function NewWorkOrderPage() {
             )}
           </div>
         </div>
-
-    <WorkOrderSuccessModal
-      open={saveProgressOpen}
-      invoiceNumber={successInvoiceNumber}
-      saved={saveProgressSaved}
-      percent={saveProgressPercent}
-      currentLabel={saveProgressLabel}
-      steps={saveProgressSteps}
-    />
 
     {/* ── Insufficient balance confirmation modal ── */}
     <Dialog open={showInsufficientBalanceModal} onOpenChange={(open) => {

@@ -9,6 +9,8 @@ class MachinePrintJob extends Model
 {
     protected $table = 'machine_print_jobs';
 
+    public const STATUS_QUEUED = 'queued';
+
     public const STATUS_SUBMITTED = 'submitted';
 
     public const STATUS_RIPPING = 'ripping';

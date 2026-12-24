@@ -178,6 +178,7 @@ Route::get('/cashier-print/agent.ps1', [CashierPrintController::class, 'agentScr
 Route::post('/cashier-print/pair', [CashierPrintController::class, 'pair']);
 Route::post('/cashier-print/agent/heartbeat', [CashierPrintController::class, 'heartbeat']);
 Route::post('/cashier-print/agent/printers/{printer}/probe', [CashierPrintController::class, 'reportProbe']);
+Route::middleware('auth:sanctum')->post('/cashier-print/refresh-local-agent', [CashierPrintController::class, 'refreshLocalAgent']);
 
 // Protected routes
 Route::middleware('auth:sanctum')->group(function () {
@@ -1058,6 +1059,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::put('/machines/{machine}', [MachineController::class, 'update']);
     Route::delete('/machines/{machine}', [MachineController::class, 'destroy']);
     Route::post('/machines/{machine}/print-jobs', [MachinePrintJobController::class, 'store']);
+    Route::get('/machine-print-jobs/{machinePrintJob}', [MachinePrintJobController::class, 'show']);
     Route::post('/machines/{machine}/print-connection/test', [MachinePrintJobController::class, 'test']);
     Route::get('/work-orders/{workOrder}/print-jobs', [MachinePrintJobController::class, 'forWorkOrder']);
     Route::post('/work-orders/{workOrder}/sync-print-impressions', [MachinePrintJobController::class, 'syncWorkOrder']);

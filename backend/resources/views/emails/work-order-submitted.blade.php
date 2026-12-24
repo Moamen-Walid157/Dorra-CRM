@@ -23,24 +23,6 @@
   <strong style="color:{{ config('company.color') }}">{{ $workOrder->invoice_number }}</strong>
 </p>
 
-@if($hasPdfAttachment)
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#EDFBF3;border:1px solid #A7F3D0;border-radius:10px;margin:0 0 18px">
-  <tr><td style="padding:14px 16px">
-    <p style="margin:0;font-size:13px;color:#065F46;line-height:1.65;text-align:center;font-weight:bold">
-      نُرفِق مع هذا البريد ملف PDF للفاتورة كما تم استلامه.
-    </p>
-  </td></tr>
-</table>
-@else
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#F9F7FF;border:1px solid #EDE6FC;border-radius:10px;margin:0 0 18px">
-  <tr><td style="padding:14px 16px">
-    <p style="margin:0;font-size:12px;color:#666666;line-height:1.65;text-align:center">
-      لم يُرفَع ملف PDF مع هذا الطلب؛ يمكنكم مراجعة التفاصيل لدينا أو طلب نسخة عبر التواصل معنا.
-    </p>
-  </td></tr>
-</table>
-@endif
-
 <table width="100%" cellpadding="0" cellspacing="0"
        style="background:#F5F0FE;border:1px solid #DDD0FB;border-radius:10px;margin:0">
   <tr><td style="padding:16px 18px">

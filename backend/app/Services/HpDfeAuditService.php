@@ -546,6 +546,10 @@ XML,
     {
         $jobs = MachinePrintJob::query()
             ->with('machine')
+            ->whereNotIn('status', [
+                MachinePrintJob::STATUS_QUEUED,
+                MachinePrintJob::STATUS_FAILED,
+            ])
             ->where(function ($q) {
                 $q->whereNull('impressions')
                     ->orWhereIn('status', [
@@ -597,6 +601,7 @@ XML,
                 && $job->estimated_impressions !== null
                 && $job->created_at !== null
                 && $job->created_at->lt(now()->subMinutes(2))
+                && ! in_array($job->status, [MachinePrintJob::STATUS_QUEUED, MachinePrintJob::STATUS_FAILED], true)
             ) {
                 // Promote estimate so UI is not stuck on "—" after print finished on press.
                 $job->impressions = (int) $job->estimated_impressions;
@@ -617,6 +622,9 @@ XML,
 
     private function syncOneJob(MachinePrintJob $job): bool
     {
+        if (in_array($job->status, [MachinePrintJob::STATUS_QUEUED, MachinePrintJob::STATUS_FAILED], true)) {
+            return false;
+        }
         $machine = $job->machine;
         if (! $machine instanceof Machine || ! $machine->print_connection_enabled) {
             return false;

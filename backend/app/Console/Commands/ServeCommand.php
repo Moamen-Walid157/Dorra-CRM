@@ -53,6 +53,17 @@ class ServeCommand extends BaseServeCommand
         };
     }
 
+    public function handle()
+    {
+        try {
+            app(\App\Services\LocalPrintAgentRefresher::class)->refreshIfStale();
+        } catch (\Throwable) {
+            // The cashier agent is optional; serving the app must still start.
+        }
+
+        return parent::handle();
+    }
+
     /**
      * @param  string  $line
      * @return \Illuminate\Support\Carbon

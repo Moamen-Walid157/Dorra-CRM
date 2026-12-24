@@ -6,11 +6,13 @@ use App\Models\Machine;
 use App\Models\MachinePrintJob;
 use App\Models\WorkOrder;
 use App\Services\HpDfePrintService;
+use App\Services\PrintJobSpool;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
 
@@ -80,56 +82,34 @@ class MachinePrintJobController extends Controller
             $copies = (int) ($validated['copies'] ?? 1);
             $faces = (string) ($validated['faces'] ?? '1');
             $jobName = (string) ($validated['job_name'] ?? pathinfo($originalFilename, PATHINFO_FILENAME));
+            $colors = (string) ($validated['colors'] ?? '1');
+            $submitMode = (string) ($validated['submit_mode'] ?? HpDfePrintService::MODE_QUEUE);
+
+            // Copying a large PDF onto the DFE share must not hold php artisan serve.
+            if (Schema::hasTable('machine_print_jobs')) {
+                return $this->queuePrintSubmit(
+                    $machine,
+                    $pdf,
+                    $originalFilename,
+                    $jobName,
+                    $copies,
+                    $faces,
+                    $colors,
+                    $submitMode,
+                    $validated
+                );
+            }
+
             $result = $this->printService->submitPdf(
                 $machine,
                 $pdf,
                 $jobName,
                 $copies,
                 $faces,
-                (string) ($validated['colors'] ?? '1'),
-                (string) ($validated['submit_mode'] ?? HpDfePrintService::MODE_QUEUE),
+                $colors,
+                $submitMode,
                 $originalFilename
             );
-
-            $record = null;
-            if (Schema::hasTable('machine_print_jobs')) {
-                $pages = isset($validated['pages']) ? (int) $validated['pages'] : null;
-                $colorCode = (string) ($validated['colors'] ?? '1');
-                // Prefer client-provided estimate, else colors × pages × quantity.
-                $estimated = isset($validated['estimated_impressions'])
-                    ? (int) $validated['estimated_impressions']
-                    : ($pages !== null
-                        ? $this->printService->estimateImpressions($colorCode, $pages, $copies)
-                        : null);
-
-                $record = MachinePrintJob::query()->create([
-                    'work_order_id' => $validated['work_order_id'] ?? null,
-                    'machine_id' => $machine->id,
-                    'submitted_by' => auth()->id(),
-                    'dfe_job_id' => $result['job_id'],
-                    'job_name' => $result['job_name'],
-                    'original_filename' => $originalFilename,
-                    'copies' => $result['copies'],
-                    'faces' => $result['faces'],
-                    'colors' => $result['colors'],
-                    'submit_mode' => $result['submit_mode'],
-                    'status' => MachinePrintJob::STATUS_SUBMITTED,
-                    'estimated_impressions' => $estimated,
-                    'machine_counter_before' => null,
-                    'asset_unc' => $result['asset_unc'] ?? null,
-                    'jdf_unc' => $result['jdf_unc'] ?? null,
-                ]);
-                $result['print_job_id'] = $record->id;
-                $result['estimated_impressions'] = $estimated;
-
-                $printJobId = (int) $record->id;
-                \App\Support\DetachedArtisan::run('print-counter', $printJobId);
-
-                // After response: try pulling clicks/counters (press may still be printing —
-                // scheduler will retry every minute until values land).
-                $woId = isset($validated['work_order_id']) ? (int) $validated['work_order_id'] : null;
-                \App\Support\DetachedArtisan::run('impressions-sync', $woId > 0 ? $woId : 0);
-            }
 
             $autoPress = ! empty($result['auto_send_to_press']);
             $message = $result['submit_mode'] === HpDfePrintService::MODE_HELD
@@ -156,6 +136,109 @@ class MachinePrintJobController extends Controller
                 'message' => 'فشل إرسال مهمة الطباعة: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    /** GET /api/machine-print-jobs/{machinePrintJob} */
+    public function show(MachinePrintJob $machinePrintJob): JsonResponse
+    {
+        $data = $this->serializeJob($machinePrintJob);
+        if ($machinePrintJob->status === MachinePrintJob::STATUS_FAILED) {
+            $data['failure_message'] = app(PrintJobSpool::class)->error((int) $machinePrintJob->id);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => $data,
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $validated
+     */
+    private function queuePrintSubmit(
+        Machine $machine,
+        UploadedFile|string|null $pdf,
+        string $originalFilename,
+        string $jobName,
+        int $copies,
+        string $faces,
+        string $colors,
+        string $submitMode,
+        array $validated
+    ): JsonResponse {
+        $spool = app(PrintJobSpool::class);
+        $pages = isset($validated['pages']) ? (int) $validated['pages'] : null;
+        $estimated = isset($validated['estimated_impressions'])
+            ? (int) $validated['estimated_impressions']
+            : ($pages !== null
+                ? $this->printService->estimateImpressions($colors, $pages, $copies)
+                : null);
+
+        $record = MachinePrintJob::query()->create([
+            'work_order_id' => $validated['work_order_id'] ?? null,
+            'machine_id' => $machine->id,
+            'submitted_by' => auth()->id(),
+            'dfe_job_id' => 'queued-'.Str::uuid()->toString(),
+            'job_name' => $jobName,
+            'original_filename' => $originalFilename,
+            'copies' => max(1, $copies),
+            'faces' => $faces === '2' ? '2' : '1',
+            'colors' => $colors,
+            'submit_mode' => $submitMode === HpDfePrintService::MODE_HELD ? HpDfePrintService::MODE_HELD : HpDfePrintService::MODE_QUEUE,
+            'status' => MachinePrintJob::STATUS_QUEUED,
+            'estimated_impressions' => $estimated,
+            'machine_counter_before' => null,
+        ]);
+
+        $source = is_string($pdf) ? $pdf : null;
+        $deleteSource = false;
+        if ($pdf instanceof UploadedFile) {
+            $target = $spool->uploadPath((int) $record->id);
+            $pdf->move($spool->directory(), $record->id.'.pdf');
+            $source = $target;
+            $deleteSource = true;
+        }
+
+        if (! is_string($source) || $source === '' || ! is_file($source)) {
+            $record->status = MachinePrintJob::STATUS_FAILED;
+            $record->save();
+            $spool->rememberError((int) $record->id, 'ملف PDF غير صالح.');
+
+            return response()->json([
+                'success' => false,
+                'message' => 'ملف PDF غير صالح.',
+            ], 422);
+        }
+
+        $spool->write((int) $record->id, [
+            'source' => $source,
+            'delete_source' => $deleteSource,
+            'job_name' => $jobName,
+            'copies' => $copies,
+            'faces' => $faces,
+            'colors' => $colors,
+            'submit_mode' => $submitMode,
+            'original_filename' => $originalFilename,
+        ]);
+        \App\Support\DetachedArtisan::run('print-submit', (int) $record->id);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'جاري نسخ الملف إلى الماكينة',
+            'data' => [
+                'ok' => true,
+                'queued' => true,
+                'status' => MachinePrintJob::STATUS_QUEUED,
+                'print_job_id' => $record->id,
+                'job_id' => $record->dfe_job_id,
+                'job_name' => $record->job_name,
+                'copies' => $record->copies,
+                'faces' => $record->faces,
+                'colors' => $record->colors,
+                'submit_mode' => $record->submit_mode,
+                'estimated_impressions' => $estimated,
+            ],
+        ], 202);
     }
 
     /** GET /api/work-orders/{workOrder}/print-jobs */

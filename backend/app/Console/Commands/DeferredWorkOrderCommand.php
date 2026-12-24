@@ -34,6 +34,7 @@ class DeferredWorkOrderCommand extends Command
             'print-counter' => $this->readPrintCounter($id, $audit),
             'impressions-sync' => $this->syncImpressions($id, $audit),
             'jmf-probe' => $this->probeJmf($id, $print),
+            'print-submit' => $this->submitPrintJob($id, $print),
             'schedule-run' => $this->runSchedule(),
             default => self::FAILURE,
         };
@@ -106,6 +107,66 @@ class DeferredWorkOrderCommand extends Command
     private function syncImpressions(int $workOrderId, HpDfeAuditService $audit): int
     {
         (new SyncHpDfeImpressionsJob($workOrderId > 0 ? $workOrderId : null))->handle($audit);
+
+        return self::SUCCESS;
+    }
+
+    private function submitPrintJob(int $printJobId, HpDfePrintService $print): int
+    {
+        $job = MachinePrintJob::query()->find($printJobId);
+        if (! $job || $job->status !== MachinePrintJob::STATUS_QUEUED) {
+            return self::SUCCESS;
+        }
+
+        $spool = app(\App\Services\PrintJobSpool::class);
+        $payload = $spool->read($printJobId);
+        $machine = Machine::query()->find($job->machine_id);
+        $source = is_array($payload) ? (string) ($payload['source'] ?? '') : '';
+        if (! $machine || $source === '' || ! is_file($source)) {
+            $job->status = MachinePrintJob::STATUS_FAILED;
+            $job->save();
+            $spool->rememberError($printJobId, 'ملف الطباعة غير موجود لنسخه إلى الماكينة');
+
+            return self::FAILURE;
+        }
+
+        try {
+            $result = $print->submitPdf(
+                $machine,
+                $source,
+                (string) ($payload['job_name'] ?? $job->job_name ?? 'Dorra-Job'),
+                (int) ($payload['copies'] ?? $job->copies ?? 1),
+                (string) ($payload['faces'] ?? $job->faces ?? '1'),
+                (string) ($payload['colors'] ?? $job->colors ?? '1'),
+                (string) ($payload['submit_mode'] ?? $job->submit_mode ?? HpDfePrintService::MODE_QUEUE),
+                (string) ($payload['original_filename'] ?? $job->original_filename ?? 'job.pdf')
+            );
+            $job->dfe_job_id = (string) $result['job_id'];
+            $job->job_name = (string) $result['job_name'];
+            $job->copies = (int) $result['copies'];
+            $job->faces = (string) $result['faces'];
+            $job->colors = (string) $result['colors'];
+            $job->submit_mode = (string) $result['submit_mode'];
+            $job->status = MachinePrintJob::STATUS_SUBMITTED;
+            $job->asset_unc = $result['asset_unc'] ?? null;
+            $job->jdf_unc = $result['jdf_unc'] ?? null;
+            $job->save();
+
+            \App\Support\DetachedArtisan::run('print-counter', $printJobId);
+            $woId = (int) ($job->work_order_id ?? 0);
+            \App\Support\DetachedArtisan::run('impressions-sync', $woId > 0 ? $woId : 0);
+            $spool->forget($printJobId, ! empty($payload['delete_source']));
+        } catch (\Throwable $e) {
+            Log::warning('Deferred DFE print submit failed', [
+                'print_job_id' => $printJobId,
+                'message' => $e->getMessage(),
+            ]);
+            $job->status = MachinePrintJob::STATUS_FAILED;
+            $job->save();
+            $spool->rememberError($printJobId, $e->getMessage());
+
+            return self::FAILURE;
+        }
 
         return self::SUCCESS;
     }

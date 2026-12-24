@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $root = Join-Path $env:LOCALAPPDATA 'DorraCashierPrint'
 $configPath = Join-Path $root 'config.json'
 $pidPath = Join-Path $root 'agent.pid'
@@ -23,9 +23,52 @@ if (-not $api -or -not $token) {
   exit 1
 }
 
+function Get-LocalAgentHash {
+  $path = Join-Path $root 'agent.ps1'
+  if (-not (Test-Path -LiteralPath $path)) { return '' }
+  return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Sync-AgentScript([string]$ExpectedHash) {
+  $dest = Join-Path $root 'agent.ps1'
+  $tmp = $dest + '.download'
+  try {
+    Invoke-WebRequest -Uri ($api.TrimEnd('/') + '/cashier-print/agent.ps1') -OutFile $tmp -TimeoutSec 20 | Out-Null
+  } catch {
+    Write-AgentLog ('Agent update download failed: ' + $_.Exception.Message)
+    return $false
+  }
+  if (-not (Test-Path -LiteralPath $tmp)) { return $false }
+  $downloaded = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($ExpectedHash -and $downloaded -ne $ExpectedHash.ToLowerInvariant()) {
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    return $false
+  }
+  $current = Get-LocalAgentHash
+  if ($downloaded -eq $current) {
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    return $false
+  }
+  Move-Item -LiteralPath $tmp -Destination $dest -Force
+  Write-AgentLog 'Agent script updated'
+  return $true
+}
+
+function Restart-AgentProcess {
+  $dest = Join-Path $root 'agent.ps1'
+  Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File', $dest)
+}
+
 $createdNew = $false
 $mutex = New-Object System.Threading.Mutex($true, 'Global\DorraCashierPrintAgent', [ref]$createdNew)
 if (-not $createdNew) {
+  exit 0
+}
+
+if (Sync-AgentScript '') {
+  $mutex.ReleaseMutex()
+  $mutex.Dispose()
+  Restart-AgentProcess
   exit 0
 }
 
@@ -33,6 +76,8 @@ Set-Content -Path $pidPath -Value $PID -Encoding ASCII
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 $script:InboxDir = ''
+$script:ExpectedAgentHash = ''
+$script:RestartAfterUpdate = $false
 
 function Invoke-AgentApi([string]$Method, [string]$Path, $Body = $null) {
   $headers = @{ Authorization = "Bearer $token"; Accept = 'application/json' }
@@ -200,6 +245,7 @@ function Send-Heartbeat {
   $response = Invoke-AgentApi 'POST' '/cashier-print/agent/heartbeat' @{ hostname = $env:COMPUTERNAME }
   $printers = @($response.data.printers)
   Save-Printers $printers
+  $script:ExpectedAgentHash = [string]$response.data.agent_sha256
   $inbox = [string]$response.data.inbox_dir
   if ($inbox) {
     $script:InboxDir = $inbox
@@ -359,8 +405,16 @@ try {
       if (((Get-Date) - $lastHeartbeat).TotalSeconds -ge 3) {
         try { Send-Heartbeat } catch { Write-AgentLog ("Heartbeat failed: " + $_.Exception.Message) }
         $lastHeartbeat = Get-Date
+        if ($script:ExpectedAgentHash -and (Get-LocalAgentHash) -ne $script:ExpectedAgentHash.ToLowerInvariant()) {
+          if (Sync-AgentScript $script:ExpectedAgentHash) {
+            $script:RestartAfterUpdate = $true
+            $listener.Stop()
+            break
+          }
+        }
       }
     }
+    if ($script:RestartAfterUpdate) { break }
 
     $context = $listener.EndGetContext($pending)
     $path = $context.Request.Url.AbsolutePath.TrimEnd('/')
@@ -375,7 +429,7 @@ try {
       }
 
       if ($context.Request.HttpMethod -eq 'GET' -and $path -eq '/health') {
-        Write-JsonResponse $context 200 @{ success = $true; online = $true; file_pick = $true }
+        Write-JsonResponse $context 200 @{ success = $true; online = $true; file_pick = $true; agent_rev = 2 }
         continue
       }
 
@@ -422,4 +476,8 @@ try {
   if ($listener.IsListening) { $listener.Stop() }
   $mutex.ReleaseMutex()
   $mutex.Dispose()
+}
+
+if ($script:RestartAfterUpdate) {
+  Restart-AgentProcess
 }

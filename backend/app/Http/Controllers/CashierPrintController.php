@@ -259,6 +259,17 @@ PS;
         return response($script, 200)->header('Content-Type', 'text/plain; charset=utf-8');
     }
 
+    public function refreshLocalAgent(): JsonResponse
+    {
+        $result = app(\App\Services\LocalPrintAgentRefresher::class)->refreshIfStale();
+
+        return response()->json([
+            'success' => $result['running'] || $result['updated'],
+            'message' => $result['message'],
+            'data' => $result,
+        ], $result['running'] ? 200 : 422);
+    }
+
     public function agentScript()
     {
         $path = resource_path('cashier-print/agent.ps1');
@@ -266,7 +277,27 @@ PS;
             return response('Agent script is missing.', 404)->header('Content-Type', 'text/plain; charset=utf-8');
         }
 
-        return response(file_get_contents($path), 200)->header('Content-Type', 'text/plain; charset=utf-8');
+        $script = (string) file_get_contents($path);
+        if (! str_starts_with($script, "\xEF\xBB\xBF")) {
+            $script = "\xEF\xBB\xBF".$script;
+        }
+
+        return response($script, 200)->header('Content-Type', 'text/plain; charset=utf-8');
+    }
+
+    private function agentScriptHash(): ?string
+    {
+        $path = resource_path('cashier-print/agent.ps1');
+        if (! is_file($path)) {
+            return null;
+        }
+
+        $script = (string) file_get_contents($path);
+        if (! str_starts_with($script, "\xEF\xBB\xBF")) {
+            $script = "\xEF\xBB\xBF".$script;
+        }
+
+        return hash('sha256', $script);
     }
 
     public function pair(Request $request): JsonResponse
@@ -348,6 +379,7 @@ PS;
                 'agent_id' => $agent->id,
                 'printers' => $printers,
                 'inbox_dir' => $inbox->directory(),
+                'agent_sha256' => $this->agentScriptHash(),
             ],
         ]);
     }

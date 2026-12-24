@@ -8,6 +8,13 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { SearchableSelect } from "@/components/ui/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import {
   AlertTriangle,
   CheckCheck,
   ChevronDown,
@@ -81,7 +88,6 @@ type View2FieldKey =
 
 type View2FieldErrors = Partial<Record<View2FieldKey, string>>
 
-const LARGE_PDF_PREVIEW_BYTES = 20 * 1024 * 1024
 
 type View2FileEntry = {
   id: string
@@ -187,35 +193,47 @@ async function loadPdfjs(): Promise<PdfjsLib> {
   return pdfjsPromise
 }
 
+function pdfDocumentSource(entry: Pick<View2FileEntry, "file" | "stagingToken">): {
+  url: string
+  httpHeaders?: Record<string, string>
+  revoke?: boolean
+} {
+  if (entry.stagingToken) {
+    return { url: stagedPdfUrl(entry.stagingToken), httpHeaders: stagedPdfHeaders() }
+  }
+  return { url: URL.createObjectURL(entry.file), revoke: true }
+}
+
 async function inspectPdfSource(
   source: { url: string; httpHeaders?: Record<string, string> },
-  size: number
+  onPages?: (pages: number) => void
 ): Promise<{ pages: number; thumbUrl: string | null }> {
   const pdfjs = await loadPdfjs()
   const pdf = await pdfjs.getDocument({
     url: source.url,
     httpHeaders: source.httpHeaders,
     disableAutoFetch: true,
-    disableStream: false,
+    disableStream: !source.url.startsWith("blob:"),
   }).promise
   try {
     const pages = pdf.numPages
+    onPages?.(pages)
     let thumbUrl: string | null = null
-    if (size <= LARGE_PDF_PREVIEW_BYTES) {
-      try {
-        const page = await pdf.getPage(1)
-        const viewport = page.getViewport({ scale: 0.45 })
-        const canvas = document.createElement("canvas")
-        canvas.width = Math.ceil(viewport.width)
-        canvas.height = Math.ceil(viewport.height)
-        const ctx = canvas.getContext("2d")
-        if (ctx) {
-          await page.render({ canvasContext: ctx, viewport }).promise
-          thumbUrl = canvas.toDataURL("image/jpeg", 0.72)
-        }
-      } catch {
-        thumbUrl = null
+    try {
+      const page = await pdf.getPage(1)
+      const base = page.getViewport({ scale: 1 })
+      const scale = Math.min(0.45, 180 / Math.max(base.width, 1))
+      const viewport = page.getViewport({ scale })
+      const canvas = document.createElement("canvas")
+      canvas.width = Math.ceil(viewport.width)
+      canvas.height = Math.ceil(viewport.height)
+      const ctx = canvas.getContext("2d")
+      if (ctx) {
+        await page.render({ canvasContext: ctx, viewport }).promise
+        thumbUrl = canvas.toDataURL("image/jpeg", 0.72)
       }
+    } catch {
+      thumbUrl = null
     }
     return { pages, thumbUrl }
   } finally {
@@ -223,13 +241,134 @@ async function inspectPdfSource(
   }
 }
 
-async function inspectPdf(file: File): Promise<{ pages: number; thumbUrl: string | null }> {
+async function inspectPdf(
+  file: File,
+  onPages?: (pages: number) => void
+): Promise<{ pages: number; thumbUrl: string | null }> {
   const url = URL.createObjectURL(file)
   try {
-    return await inspectPdfSource({ url }, file.size)
+    return await inspectPdfSource({ url }, onPages)
   } finally {
     URL.revokeObjectURL(url)
   }
+}
+
+function PdfPreviewDialog({
+  entry,
+  onClose,
+}: {
+  entry: View2FileEntry | null
+  onClose: () => void
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [page, setPage] = useState(1)
+  const [pageCount, setPageCount] = useState(0)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setPage(1)
+    setPageCount(entry?.pages && entry.pages > 0 ? entry.pages : 0)
+    setError(null)
+  }, [entry])
+
+  useEffect(() => {
+    if (!entry) return
+    let cancelled = false
+    const source = pdfDocumentSource(entry)
+    const canvas = canvasRef.current
+
+    ;(async () => {
+      setLoading(true)
+      setError(null)
+      let pdf: Awaited<ReturnType<PdfjsLib["getDocument"]>["promise"]> | null = null
+      try {
+        const pdfjs = await loadPdfjs()
+        pdf = await pdfjs.getDocument({
+          url: source.url,
+          httpHeaders: source.httpHeaders,
+          disableAutoFetch: true,
+          disableStream: !source.url.startsWith("blob:"),
+        }).promise
+        if (cancelled) return
+        setPageCount(pdf.numPages)
+        const safePage = Math.min(Math.max(page, 1), pdf.numPages)
+        const pdfPage = await pdf.getPage(safePage)
+        const base = pdfPage.getViewport({ scale: 1 })
+        const maxWidth = Math.min(900, Math.max(280, window.innerWidth - 80))
+        const scale = Math.min(1.6, maxWidth / Math.max(base.width, 1))
+        const viewport = pdfPage.getViewport({ scale })
+        let target = canvasRef.current ?? canvas
+        for (let attempt = 0; !target && attempt < 12; attempt += 1) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+          target = canvasRef.current
+        }
+        if (!target) throw new Error("canvas")
+        target.width = Math.ceil(viewport.width)
+        target.height = Math.ceil(viewport.height)
+        const ctx = target.getContext("2d")
+        if (!ctx) throw new Error("canvas")
+        await pdfPage.render({ canvasContext: ctx, viewport }).promise
+      } catch {
+        if (!cancelled) setError("تعذر عرض الملف")
+      } finally {
+        await pdf?.destroy?.()
+        if (!cancelled) setLoading(false)
+        if (source.revoke) URL.revokeObjectURL(source.url)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [entry, page])
+
+  return (
+    <Dialog open={entry != null} onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent className="max-w-4xl w-[min(96vw,56rem)] max-h-[90vh] overflow-hidden p-4 sm:p-5">
+        <DialogHeader>
+          <DialogTitle className="truncate pe-8 text-base">{entry?.file.name ?? "معاينة الملف"}</DialogTitle>
+          <DialogDescription>
+            {pageCount > 0 ? `صفحة ${page} من ${pageCount}` : "معاينة ملف PDF"}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loading || page <= 1}
+            onClick={() => setPage((current) => Math.max(1, current - 1))}
+          >
+            السابقة
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loading || pageCount === 0 || page >= pageCount}
+            onClick={() => setPage((current) => current + 1)}
+          >
+            التالية
+          </Button>
+        </div>
+        <div className="relative min-h-[240px] max-h-[70vh] overflow-auto rounded-md border bg-slate-100 flex items-start justify-center p-3">
+          {loading && (
+            <div className="absolute top-3 left-3 rounded-full bg-white/90 p-1.5 shadow">
+              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+            </div>
+          )}
+          {error ? (
+            <p className="self-center text-sm text-red-600">{error}</p>
+          ) : null}
+          <canvas
+            ref={canvasRef}
+            className={cn("max-w-full bg-white shadow-sm", error && "hidden")}
+          />
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 function isPdfFile(file: File): boolean {
@@ -425,7 +564,7 @@ export function WorkOrderView2({
   onPdfFilesChangeRef.current = onPdfFilesChange
   onPageCountChangeRef.current = onPageCountChange
   const folderInputRef = useRef<HTMLInputElement>(null)
-  const previewUrlsRef = useRef<Map<string, string>>(new Map())
+  const [previewEntry, setPreviewEntry] = useState<View2FileEntry | null>(null)
   const filesZoneRef = useRef<HTMLDivElement>(null)
   const machinesBarRef = useRef<HTMLDivElement>(null)
   const entryCardRefs = useRef<Map<string, HTMLLIElement>>(new Map())
@@ -457,13 +596,6 @@ export function WorkOrderView2({
     if (!node) return
     node.setAttribute("webkitdirectory", "")
     node.setAttribute("directory", "")
-  }, [])
-
-  useEffect(() => {
-    return () => {
-      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url))
-      previewUrlsRef.current.clear()
-    }
   }, [])
 
   useEffect(() => {
@@ -1092,11 +1224,7 @@ export function WorkOrderView2({
   }, [entries, colorOptionsFor, printMachineId, slovanMachineId, bindingMachineId, packagingMachineId])
 
   const removeEntry = (id: string) => {
-    const url = previewUrlsRef.current.get(id)
-    if (url) {
-      URL.revokeObjectURL(url)
-      previewUrlsRef.current.delete(id)
-    }
+    setPreviewEntry((current) => (current?.id === id ? null : current))
     setFieldErrors((prev) => {
       if (!prev[id]) return prev
       const next = { ...prev }
@@ -1107,26 +1235,7 @@ export function WorkOrderView2({
   }
 
   const openPreview = (entry: View2FileEntry) => {
-    const existing = previewUrlsRef.current.get(entry.id)
-    if (existing) {
-      window.open(existing, "_blank", "noopener,noreferrer")
-      return
-    }
-    if (!entry.stagingToken) {
-      const url = URL.createObjectURL(entry.file)
-      previewUrlsRef.current.set(entry.id, url)
-      window.open(url, "_blank", "noopener,noreferrer")
-      return
-    }
-    void fetch(stagedPdfUrl(entry.stagingToken), { headers: stagedPdfHeaders() })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("preview")
-        const blob = await response.blob()
-        const url = URL.createObjectURL(blob)
-        previewUrlsRef.current.set(entry.id, url)
-        window.open(url, "_blank", "noopener,noreferrer")
-      })
-      .catch(() => setLoadError("تعذر عرض الملف"))
+    setPreviewEntry(entry)
   }
 
   const addPdfFiles = async (list: FileList | File[]) => {
@@ -1189,7 +1298,11 @@ export function WorkOrderView2({
     await Promise.all(
       stubs.map(async (stub) => {
         try {
-          const { pages, thumbUrl } = await inspectPdf(stub.file)
+          const { pages, thumbUrl } = await inspectPdf(stub.file, (nextPages) => {
+            setEntries((prev) =>
+              prev.map((e) => (e.id === stub.id ? { ...e, pages: nextPages } : e))
+            )
+          })
           setEntries((prev) =>
             prev.map((e) => (e.id === stub.id ? { ...e, pages, thumbUrl } : e))
           )
@@ -1254,7 +1367,11 @@ export function WorkOrderView2({
         try {
           const { pages, thumbUrl } = await inspectPdfSource(
             { url: stagedPdfUrl(stub.stagingToken || ""), httpHeaders: stagedPdfHeaders() },
-            stub.fileSize
+            (nextPages) => {
+              setEntries((prev) =>
+                prev.map((e) => (e.id === stub.id ? { ...e, pages: nextPages } : e))
+              )
+            }
           )
           setEntries((prev) =>
             prev.map((e) => (e.id === stub.id ? { ...e, pages, thumbUrl } : e))
@@ -2058,8 +2175,13 @@ export function WorkOrderView2({
                       >
                         <div className="flex flex-col sm:flex-row gap-0">
                           {/* Screenshot / preview */}
-                          <div className="sm:w-36 shrink-0 bg-slate-100 border-b sm:border-b-0 sm:border-l border-border flex items-center justify-center min-h-[140px]">
-                            {loading ? (
+                          <button
+                            type="button"
+                            className="sm:w-36 shrink-0 bg-slate-100 border-b sm:border-b-0 sm:border-l border-border flex items-center justify-center min-h-[140px]"
+                            onClick={() => openPreview(entry)}
+                            title="عرض"
+                          >
+                            {loading && !entry.thumbUrl ? (
                               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
                             ) : entry.thumbUrl ? (
                               <img
@@ -2070,7 +2192,7 @@ export function WorkOrderView2({
                             ) : (
                               <FileText className="h-10 w-10 text-muted-foreground" />
                             )}
-                          </div>
+                          </button>
 
                           <div className="flex-1 min-w-0 p-3 space-y-3">
                             <div className="flex items-center gap-1.5">
@@ -2662,6 +2784,7 @@ export function WorkOrderView2({
           )}
         </div>
       </div>
+      <PdfPreviewDialog entry={previewEntry} onClose={() => setPreviewEntry(null)} />
     </div>
   )
 }

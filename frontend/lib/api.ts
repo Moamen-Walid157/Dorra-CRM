@@ -4629,6 +4629,8 @@ export interface MachinePrintJobResult {
   asset_unc: string
   jdf_unc: string
   print_job_id?: number
+  status?: string
+  queued?: boolean
   estimated_impressions?: number | null
   impressions?: number | null
   jmf?: { ok: boolean; status: number | null; message: string }
@@ -4645,6 +4647,7 @@ export interface WorkOrderPrintJob {
   faces?: string | null
   colors?: string | null
   status: string
+  failure_message?: string | null
   estimated_impressions?: number | null
   impressions?: number | null
   /** Indigo ProductionCounter before job */
@@ -4933,6 +4936,8 @@ export const machineApi = {
     }),
   testPrintConnection: (machineId: number): Promise<ApiResponse<{ ok: boolean; status: number | null; message: string }>> =>
     apiClient.post<{ ok: boolean; status: number | null; message: string }>(`/machines/${machineId}/print-connection/test`, {}),
+  getPrintJob: (printJobId: number): Promise<ApiResponse<WorkOrderPrintJob>> =>
+    apiClient.get<WorkOrderPrintJob>(`/machine-print-jobs/${printJobId}`),
 }
 
 export const workOrderItemApi = {
