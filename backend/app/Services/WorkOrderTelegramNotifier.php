@@ -12,13 +12,13 @@ class WorkOrderTelegramNotifier
 
     public function notifyStarted(WorkOrder $workOrder): void
     {
-        $id = (int) $workOrder->id;
-        app()->terminating(function () use ($id) {
-            $wo = WorkOrder::with('client')->find($id);
-            if (! $wo) {
-                return;
-            }
-            $this->sendIfNotAlreadySent($wo, 'started', function () use ($wo) {
+        \App\Support\DetachedArtisan::run('started-telegram', (int) $workOrder->id);
+    }
+
+    public function notifyStartedNow(WorkOrder $workOrder): void
+    {
+        $wo = $workOrder->relationLoaded('client') ? $workOrder : $workOrder->load('client');
+        $this->sendIfNotAlreadySent($wo, 'started', function () use ($wo) {
                 $client = $wo->client;
                 if (! $client?->telegram_chat_id) {
                     return true;
@@ -34,7 +34,6 @@ class WorkOrderTelegramNotifier
                     . "سنُعلمك فور الانتهاء. 🙏";
 
                 return $this->telegram->sendMessage($client->telegram_chat_id, $message);
-            });
         });
     }
 

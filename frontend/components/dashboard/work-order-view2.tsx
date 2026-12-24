@@ -25,6 +25,7 @@ import {
   parseWorkOrderPdfFilename,
 } from "@/lib/parse-work-order-pdf-filename"
 import { useWorkOrderFormOptions } from "@/hooks/use-work-order-form-options"
+import { pickLocalPdfs, stagedPdfHeaders, stagedPdfUrl, type StagedPdfFile } from "@/lib/local-pdf-agent"
 import {
   NewInvoicePrintForm,
   type NewInvoicePrintFormExternalCatalog,
@@ -80,9 +81,13 @@ type View2FieldKey =
 
 type View2FieldErrors = Partial<Record<View2FieldKey, string>>
 
+const LARGE_PDF_PREVIEW_BYTES = 20 * 1024 * 1024
+
 type View2FileEntry = {
   id: string
   file: File
+  fileSize: number
+  stagingToken?: string
   pages: number | null
   quantity: number
   faces: PdfFaces
@@ -142,7 +147,12 @@ const FIELD_ERROR_CLASS =
 
 type PdfjsLib = {
   GlobalWorkerOptions: { workerSrc: string }
-  getDocument: (src: { data: Uint8Array }) => {
+  getDocument: (src: {
+    url: string
+    httpHeaders?: Record<string, string>
+    disableAutoFetch?: boolean
+    disableStream?: boolean
+  }) => {
     promise: Promise<{
       numPages: number
       getPage: (n: number) => Promise<{
@@ -177,30 +187,48 @@ async function loadPdfjs(): Promise<PdfjsLib> {
   return pdfjsPromise
 }
 
-async function inspectPdf(file: File): Promise<{ pages: number; thumbUrl: string | null }> {
+async function inspectPdfSource(
+  source: { url: string; httpHeaders?: Record<string, string> },
+  size: number
+): Promise<{ pages: number; thumbUrl: string | null }> {
   const pdfjs = await loadPdfjs()
-  const data = new Uint8Array(await file.arrayBuffer())
-  const pdf = await pdfjs.getDocument({ data }).promise
+  const pdf = await pdfjs.getDocument({
+    url: source.url,
+    httpHeaders: source.httpHeaders,
+    disableAutoFetch: true,
+    disableStream: false,
+  }).promise
   try {
     const pages = pdf.numPages
     let thumbUrl: string | null = null
-    try {
-      const page = await pdf.getPage(1)
-      const viewport = page.getViewport({ scale: 0.45 })
-      const canvas = document.createElement("canvas")
-      canvas.width = Math.ceil(viewport.width)
-      canvas.height = Math.ceil(viewport.height)
-      const ctx = canvas.getContext("2d")
-      if (ctx) {
-        await page.render({ canvasContext: ctx, viewport }).promise
-        thumbUrl = canvas.toDataURL("image/jpeg", 0.72)
+    if (size <= LARGE_PDF_PREVIEW_BYTES) {
+      try {
+        const page = await pdf.getPage(1)
+        const viewport = page.getViewport({ scale: 0.45 })
+        const canvas = document.createElement("canvas")
+        canvas.width = Math.ceil(viewport.width)
+        canvas.height = Math.ceil(viewport.height)
+        const ctx = canvas.getContext("2d")
+        if (ctx) {
+          await page.render({ canvasContext: ctx, viewport }).promise
+          thumbUrl = canvas.toDataURL("image/jpeg", 0.72)
+        }
+      } catch {
+        thumbUrl = null
       }
-    } catch {
-      thumbUrl = null
     }
     return { pages, thumbUrl }
   } finally {
     await pdf.destroy?.()
+  }
+}
+
+async function inspectPdf(file: File): Promise<{ pages: number; thumbUrl: string | null }> {
+  const url = URL.createObjectURL(file)
+  try {
+    return await inspectPdfSource({ url }, file.size)
+  } finally {
+    URL.revokeObjectURL(url)
   }
 }
 
@@ -327,6 +355,8 @@ export type PendingDfePrintJob = {
   submitMode: MachinePrintSubmitMode
   /** PDF page count — used for estimated Indigo clicks (pages × copies) */
   pages?: number | null
+  /** Local staging token — file was copied on this PC and must not be uploaded again. */
+  stagingToken?: string
 }
 
 export type WorkOrderView2Props = {
@@ -1077,12 +1107,26 @@ export function WorkOrderView2({
   }
 
   const openPreview = (entry: View2FileEntry) => {
-    let url = previewUrlsRef.current.get(entry.id)
-    if (!url) {
-      url = URL.createObjectURL(entry.file)
-      previewUrlsRef.current.set(entry.id, url)
+    const existing = previewUrlsRef.current.get(entry.id)
+    if (existing) {
+      window.open(existing, "_blank", "noopener,noreferrer")
+      return
     }
-    window.open(url, "_blank", "noopener,noreferrer")
+    if (!entry.stagingToken) {
+      const url = URL.createObjectURL(entry.file)
+      previewUrlsRef.current.set(entry.id, url)
+      window.open(url, "_blank", "noopener,noreferrer")
+      return
+    }
+    void fetch(stagedPdfUrl(entry.stagingToken), { headers: stagedPdfHeaders() })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("preview")
+        const blob = await response.blob()
+        const url = URL.createObjectURL(blob)
+        previewUrlsRef.current.set(entry.id, url)
+        window.open(url, "_blank", "noopener,noreferrer")
+      })
+      .catch(() => setLoadError("تعذر عرض الملف"))
   }
 
   const addPdfFiles = async (list: FileList | File[]) => {
@@ -1098,7 +1142,7 @@ export function WorkOrderView2({
       return
     }
 
-    const existingBytes = entries.reduce((sum, e) => sum + e.file.size, 0)
+    const existingBytes = entries.reduce((sum, e) => sum + (e.fileSize || e.file.size), 0)
     const nextBytes = pdfs.reduce((sum, f) => sum + f.size, 0)
     if (pdfs.some((f) => f.size > MAX_PDF_FILE_BYTES)) {
       setSizeError("ملف أكبر من 2 جيجابايت")
@@ -1120,6 +1164,7 @@ export function WorkOrderView2({
       return {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
         file,
+        fileSize: file.size,
         pages: null,
         quantity: hint.quantity ?? 1,
         faces: "1" as PdfFaces,
@@ -1156,6 +1201,88 @@ export function WorkOrderView2({
         }
       })
     )
+  }
+
+  const addStagedPdfFiles = async (files: StagedPdfFile[]) => {
+    if (files.length === 0) return
+    const existingBytes = entries.reduce((sum, e) => sum + (e.fileSize || e.file.size), 0)
+    const nextBytes = files.reduce((sum, f) => sum + f.size, 0)
+    if (files.some((f) => f.size > MAX_PDF_FILE_BYTES)) {
+      setSizeError("ملف أكبر من 2 جيجابايت")
+      return
+    }
+    if (existingBytes + nextBytes > MAX_PDF_TOTAL_BYTES) {
+      setSizeError("إجمالي الملفات أكبر من 2 جيجابايت")
+      return
+    }
+
+    setSizeError(null)
+    setLoadError(null)
+    setUploadZoneError(null)
+    setFieldErrors({})
+    const catalog = productMaterialsFull ?? []
+    const stubs: View2FileEntry[] = files.map((staged) => {
+      const hint = parseWorkOrderPdfFilename(staged.name, catalog)
+      return {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        file: new File([], staged.name, { type: "application/pdf" }),
+        fileSize: staged.size,
+        stagingToken: staged.token,
+        pages: null,
+        quantity: hint.quantity ?? 1,
+        faces: "1" as PdfFaces,
+        thumbUrl: null,
+        materialId: hint.materialId ?? "0",
+        sizeId: "",
+        colors: "1",
+        slovanEnabled: false,
+        slovanValue: "0",
+        slovanFaces: "1" as PdfFaces,
+        bindingEnabled: false,
+        bindingValue: "0",
+        packagingEnabled: false,
+        packagingCoverTypeId: "0",
+        packagingSizeId: "",
+        fromFilename: hint.hasHints,
+        filenameHint: formatWorkOrderPdfFilenameHint(hint),
+      }
+    })
+    setEntries((prev) => [...prev, ...stubs])
+
+    await Promise.all(
+      stubs.map(async (stub) => {
+        try {
+          const { pages, thumbUrl } = await inspectPdfSource(
+            { url: stagedPdfUrl(stub.stagingToken || ""), httpHeaders: stagedPdfHeaders() },
+            stub.fileSize
+          )
+          setEntries((prev) =>
+            prev.map((e) => (e.id === stub.id ? { ...e, pages, thumbUrl } : e))
+          )
+        } catch {
+          setLoadError("تعذر قراءة بعض الملفات")
+          setEntries((prev) =>
+            prev.map((e) => (e.id === stub.id ? { ...e, pages: 0 } : e))
+          )
+        }
+      })
+    )
+  }
+
+  const choosePdfFiles = async (folder: boolean) => {
+    setUploadZoneError(null)
+    try {
+      const picked = await pickLocalPdfs(folder)
+      if (picked === "fallback") {
+        if (folder) folderInputRef.current?.click()
+        else fileInputRef.current?.click()
+        return
+      }
+      if (picked === "cancelled") return
+      await addStagedPdfFiles(picked)
+    } catch (error) {
+      setSizeError(error instanceof Error ? error.message : "تعذر تجهيز ملفات PDF")
+    }
   }
 
   const buildFilesSections = (): {
@@ -1382,6 +1509,7 @@ export function WorkOrderView2({
     if (Number.isFinite(machineIdNum) && machineIdNum > 0) {
       const jobs: PendingDfePrintJob[] = entries.map((entry) => ({
         file: entry.file,
+        stagingToken: entry.stagingToken,
         copies: Math.max(1, entry.quantity),
         faces: entry.faces,
         colors: entry.colors || "1",
@@ -1440,8 +1568,7 @@ export function WorkOrderView2({
                     variant="outline"
                     className={cn("gap-2", uploadZoneError && "border-red-500 text-red-700")}
                     onClick={() => {
-                      setUploadZoneError(null)
-                      fileInputRef.current?.click()
+                      void choosePdfFiles(false)
                     }}
                   >
                     <Upload className="h-4 w-4" />
@@ -1452,8 +1579,7 @@ export function WorkOrderView2({
                     variant="outline"
                     className={cn("gap-2", uploadZoneError && "border-red-500 text-red-700")}
                     onClick={() => {
-                      setUploadZoneError(null)
-                      folderInputRef.current?.click()
+                      void choosePdfFiles(true)
                     }}
                   >
                     <FolderOpen className="h-4 w-4" />

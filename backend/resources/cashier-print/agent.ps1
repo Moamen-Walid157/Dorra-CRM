@@ -31,6 +31,8 @@ if (-not $createdNew) {
 
 Set-Content -Path $pidPath -Value $PID -Encoding ASCII
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+$script:InboxDir = ''
 
 function Invoke-AgentApi([string]$Method, [string]$Path, $Body = $null) {
   $headers = @{ Authorization = "Bearer $token"; Accept = 'application/json' }
@@ -198,6 +200,13 @@ function Send-Heartbeat {
   $response = Invoke-AgentApi 'POST' '/cashier-print/agent/heartbeat' @{ hostname = $env:COMPUTERNAME }
   $printers = @($response.data.printers)
   Save-Printers $printers
+  $inbox = [string]$response.data.inbox_dir
+  if ($inbox) {
+    $script:InboxDir = $inbox
+    if (-not (Test-Path -LiteralPath $inbox)) {
+      New-Item -ItemType Directory -Force -Path $inbox | Out-Null
+    }
+  }
   foreach ($printer in $printers) {
     if (-not $printer.probe_requested) { continue }
     $ok = Test-PrinterPort ([string]$printer.ip) ([int]$printer.port)
@@ -234,6 +243,98 @@ function Write-JsonResponse($Context, [int]$Status, $Payload) {
 function Read-RequestBody($Request) {
   $reader = New-Object System.IO.StreamReader($Request.InputStream, [System.Text.Encoding]::UTF8)
   try { return $reader.ReadToEnd() } finally { $reader.Close() }
+}
+
+function Test-PdfHeader([string]$Path) {
+  $stream = [System.IO.File]::OpenRead($Path)
+  try {
+    $buffer = New-Object byte[] 5
+    $read = $stream.Read($buffer, 0, 5)
+    if ($read -lt 5) { return $false }
+    return ([System.Text.Encoding]::ASCII.GetString($buffer) -eq '%PDF-')
+  } finally {
+    $stream.Close()
+  }
+}
+
+function Select-LocalPdfs([bool]$Folder) {
+  # PowerShell cannot open a WinForms dialog from a background thread inside this process.
+  $picker = Join-Path $env:TEMP 'dorra-pick-pdf.ps1'
+  @'
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$mode = $args[0]
+$outFile = $args[1]
+$paths = @()
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $true
+$owner.StartPosition = 'CenterScreen'
+$owner.Width = 320
+$owner.Height = 80
+$owner.Text = 'اختيار ملفات PDF'
+$owner.Show()
+$owner.Activate()
+$owner.BringToFront()
+if ($mode -eq 'folder') {
+  $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+  $dialog.Description = 'اختيار مجلد ملفات PDF'
+  if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+    $paths = @(Get-ChildItem -LiteralPath $dialog.SelectedPath -Filter '*.pdf' -File -Recurse | ForEach-Object { $_.FullName })
+  }
+} else {
+  $dialog = New-Object System.Windows.Forms.OpenFileDialog
+  $dialog.Filter = 'PDF (*.pdf)|*.pdf'
+  $dialog.Multiselect = $true
+  $dialog.Title = 'اختيار ملفات PDF'
+  if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+    $paths = @($dialog.FileNames)
+  }
+}
+$owner.Close()
+$owner.Dispose()
+$paths | Set-Content -LiteralPath $outFile -Encoding UTF8
+'@ | Set-Content -LiteralPath $picker -Encoding UTF8
+
+  $outFile = Join-Path $env:TEMP ('dorra-pick-' + [guid]::NewGuid().ToString('N') + '.txt')
+  $mode = if ($Folder) { 'folder' } else { 'files' }
+  # Hidden windows keep the file dialog off the interactive desktop.
+  $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File', $picker, $mode, $outFile) -Wait -PassThru
+  if ($null -eq $proc -or $proc.ExitCode -ne 0) { throw 'تعذر فتح نافذة اختيار الملفات' }
+  if (-not (Test-Path -LiteralPath $outFile)) { return @() }
+  $paths = @(Get-Content -LiteralPath $outFile -Encoding UTF8 | Where-Object { $_ })
+  Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+  return $paths
+}
+
+function Copy-PdfsToInbox([string[]]$Paths) {
+  if (-not $script:InboxDir) {
+    throw 'مجلد تجهيز الملفات غير جاهز — انتظر اتصال وكيل الطباعة بالسيرفر'
+  }
+  if (-not (Test-Path -LiteralPath $script:InboxDir)) {
+    New-Item -ItemType Directory -Force -Path $script:InboxDir | Out-Null
+  }
+  $files = @()
+  foreach ($source in $Paths) {
+    if (-not (Test-Path -LiteralPath $source)) { continue }
+    $name = [System.IO.Path]::GetFileName($source)
+    if ($name -notmatch '\.pdf$') { continue }
+    $size = (Get-Item -LiteralPath $source).Length
+    if ($size -le 0) { throw "ملف PDF فارغ: $name" }
+    if ([int64]$size -gt 2147483648) { throw "ملف أكبر من 2 جيجابايت: $name" }
+    if (-not (Test-PdfHeader $source)) { throw "يجب اختيار ملف PDF صالح: $name" }
+    $token = [guid]::NewGuid().ToString('N')
+    $dest = Join-Path $script:InboxDir ($token + '.pdf')
+    [System.IO.File]::Copy($source, $dest, $true)
+    # File.Copy keeps the source timestamp; purge must see the staging time.
+    (Get-Item -LiteralPath $dest).LastWriteTime = Get-Date
+    $meta = @{ token = $token; name = $name; size = $size } | ConvertTo-Json -Compress
+    $metaPath = Join-Path $script:InboxDir ($token + '.json')
+    [System.IO.File]::WriteAllText($metaPath, $meta)
+    (Get-Item -LiteralPath $metaPath).LastWriteTime = Get-Date
+    $files += @{ token = $token; name = $name; size = $size }
+  }
+  return $files
 }
 
 $listener = New-Object System.Net.HttpListener
@@ -274,7 +375,20 @@ try {
       }
 
       if ($context.Request.HttpMethod -eq 'GET' -and $path -eq '/health') {
-        Write-JsonResponse $context 200 @{ success = $true; online = $true }
+        Write-JsonResponse $context 200 @{ success = $true; online = $true; file_pick = $true }
+        continue
+      }
+
+      if ($context.Request.HttpMethod -eq 'POST' -and ($path -eq '/pick-pdfs' -or $path -eq '/pick-pdf-folder')) {
+        $paths = @(Select-LocalPdfs ($path -eq '/pick-pdf-folder'))
+        if ($paths.Count -eq 0) {
+          Write-JsonResponse $context 200 @{ success = $true; cancelled = $true; files = @() }
+          continue
+        }
+        $copied = @(Copy-PdfsToInbox $paths)
+        if ($copied.Count -eq 0) { throw 'لم يتم العثور على ملفات PDF' }
+        Write-AgentLog ("Staged " + $copied.Count + " PDF file(s)")
+        Write-JsonResponse $context 200 @{ success = $true; cancelled = $false; files = $copied }
         continue
       }
 

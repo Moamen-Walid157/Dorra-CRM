@@ -339,11 +339,15 @@ PS;
             ];
         });
 
+        $inbox = app(\App\Services\WorkOrderPdfInbox::class);
+        $inbox->purgeExpired();
+
         return response()->json([
             'success' => true,
             'data' => [
                 'agent_id' => $agent->id,
                 'printers' => $printers,
+                'inbox_dir' => $inbox->directory(),
             ],
         ]);
     }

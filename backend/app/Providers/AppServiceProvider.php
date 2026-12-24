@@ -23,7 +23,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        foreach (['framework/sessions', 'framework/cache', 'framework/views', 'logs'] as $dir) {
+        foreach (['framework/sessions', 'framework/cache', 'framework/views', 'logs', 'app/work_order_inbox'] as $dir) {
             $path = storage_path($dir);
             if (! is_dir($path)) {
                 @mkdir($path, 0775, true);

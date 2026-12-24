@@ -59,12 +59,14 @@ class Cors
                 ->render($request, $e);
         }
 
-        // Add CORS headers to the response (including error responses)
-        return $response
-            ->header('Access-Control-Allow-Origin', $allowedOrigin)
-            ->header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS')
-            ->header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept, Origin, X-CSRF-TOKEN')
-            ->header('Access-Control-Allow-Credentials', $allowCredentials ? 'true' : 'false');
+        // BinaryFileResponse has no header() helper; set the bag so PDF range replies stay readable.
+        $response->headers->set('Access-Control-Allow-Origin', (string) $allowedOrigin);
+        $response->headers->set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
+        $response->headers->set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept, Origin, X-CSRF-TOKEN, Range');
+        $response->headers->set('Access-Control-Allow-Credentials', $allowCredentials ? 'true' : 'false');
+        $response->headers->set('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length, Content-Type');
+
+        return $response;
     }
 }
 

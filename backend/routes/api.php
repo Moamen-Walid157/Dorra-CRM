@@ -510,6 +510,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::patch('/{id}/steps/{stepId}/complete', [WorkOrderController::class, 'completeExecutionStep']);
         Route::get('/{id}/steps', [WorkOrderController::class, 'steps']);
         Route::put('/{id}/steps/{stepId}/complete', [WorkOrderController::class, 'completeStep']);
+        Route::get('/pdf-staging/{token}', [\App\Http\Controllers\WorkOrderPdfInboxController::class, 'show'])
+            ->where('token', '[A-Fa-f0-9]{32}');
         Route::get('/{id}/pdf', [WorkOrderController::class, 'downloadPdf']);
         Route::get('/{id}', [WorkOrderController::class, 'show']);
         // POST accepts multipart (pdf_file) — PHP does not populate $_FILES on PUT

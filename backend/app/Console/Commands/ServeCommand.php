@@ -44,7 +44,8 @@ class ServeCommand extends BaseServeCommand
             if ($now - $this->lastScheduleRunAt >= 60) {
                 $this->lastScheduleRunAt = $now;
                 try {
-                    \Illuminate\Support\Facades\Artisan::call('schedule:run');
+                    // schedule:run talks to the DFE; keep it off the single-threaded HTTP server.
+                    \App\Support\DetachedArtisan::run('schedule-run');
                 } catch (\Throwable) {
                     // Never break the HTTP server because of a scheduler tick.
                 }

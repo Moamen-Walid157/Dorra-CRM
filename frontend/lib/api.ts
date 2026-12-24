@@ -188,7 +188,7 @@ class ApiClient {
         const xhr = new XMLHttpRequest()
         xhr.open('POST', url)
         Object.entries(headers).forEach(([key, value]) => xhr.setRequestHeader(key, value))
-        xhr.timeout = 10 * 60 * 1000
+        xhr.timeout = 30 * 60 * 1000
         xhr.upload.onprogress = (event) => {
           if (!event.lengthComputable || event.total <= 0) return
           onProgress(Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100))))
@@ -906,6 +906,7 @@ export interface InventoryDeductionPayload {
 
 export interface CreateWorkOrderData {
   client_id: number
+  local_pdf_token?: string
   delivery_date?: string | null
   delivery_after_minutes?: number | null
   notes?: string | null
@@ -4896,6 +4897,40 @@ export const machineApi = {
     onProgress?: (percent: number) => void
   ): Promise<ApiResponse<MachinePrintJobResult>> =>
     apiClient.postFormData<MachinePrintJobResult>(`/machines/${machineId}/print-jobs`, formData, onProgress),
+  /** Send a PDF already copied into the local staging folder. */
+  submitStagedPrintJob: (
+    machineId: number,
+    payload: {
+      staging_token: string
+      work_order_id?: number
+      job_name?: string
+      copies?: number
+      faces?: string
+      colors?: string
+      submit_mode?: string
+      pages?: number
+      estimated_impressions?: number
+    }
+  ): Promise<ApiResponse<MachinePrintJobResult>> =>
+    apiClient.post<MachinePrintJobResult>(`/machines/${machineId}/print-jobs`, payload),
+  /** Send the PDF already stored on the work order, without uploading the same file again. */
+  submitStoredPrintJob: (
+    machineId: number,
+    payload: {
+      work_order_id: number
+      job_name?: string
+      copies?: number
+      faces?: string
+      colors?: string
+      submit_mode?: string
+      pages?: number
+      estimated_impressions?: number
+    }
+  ): Promise<ApiResponse<MachinePrintJobResult>> =>
+    apiClient.post<MachinePrintJobResult>(`/machines/${machineId}/print-jobs`, {
+      ...payload,
+      use_stored_pdf: true,
+    }),
   testPrintConnection: (machineId: number): Promise<ApiResponse<{ ok: boolean; status: number | null; message: string }>> =>
     apiClient.post<{ ok: boolean; status: number | null; message: string }>(`/machines/${machineId}/print-connection/test`, {}),
 }

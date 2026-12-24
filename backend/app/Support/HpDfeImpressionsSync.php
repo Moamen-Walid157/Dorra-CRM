@@ -15,13 +15,7 @@ final class HpDfeImpressionsSync
     public static function afterResponse(?int $workOrderId = null): void
     {
         try {
-            dispatch(static function () use ($workOrderId) {
-                try {
-                    (new SyncHpDfeImpressionsJob($workOrderId))->handle(app(\App\Services\HpDfeAuditService::class));
-                } catch (Throwable $e) {
-                    Log::debug('HP DFE afterResponse sync failed', ['error' => $e->getMessage()]);
-                }
-            })->afterResponse();
+            \App\Support\DetachedArtisan::run('impressions-sync', $workOrderId && $workOrderId > 0 ? $workOrderId : 0);
         } catch (Throwable $e) {
             Log::debug('HP DFE impressions sync schedule skipped', ['error' => $e->getMessage()]);
         }

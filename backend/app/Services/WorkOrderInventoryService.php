@@ -247,7 +247,7 @@ class WorkOrderInventoryService
     }
 
     /**
-     * Reserve one machine slot per tracked item (that has no slot yet) and one main inventory slot for the work order.
+     * Reserve one machine slot per machine used by the work order, plus one main inventory slot.
      * Called when the user clicks "بدأ التنفيذ".
      *
      * @throws ValidationException
@@ -274,12 +274,21 @@ class WorkOrderInventoryService
             foreach ($trackedItems as $item) {
                 $machineId = (int) $item->machine_id;
 
+                // One work order occupies one machine pocket, even when the invoice
+                // created both a section row and a file row for the same press.
                 $slot = MachineInventorySlot::where('machine_id', $machineId)
-                    ->where('is_reserved', false)
-                    ->whereNull('work_order_id')
-                    ->when(! empty($lockedSlotIds), fn ($q) => $q->whereNotIn('id', $lockedSlotIds))
+                    ->where('work_order_id', $workOrder->id)
                     ->lockForUpdate()
                     ->first();
+
+                if (! $slot) {
+                    $slot = MachineInventorySlot::where('machine_id', $machineId)
+                        ->where('is_reserved', false)
+                        ->whereNull('work_order_id')
+                        ->when(! empty($lockedSlotIds), fn ($q) => $q->whereNotIn('id', $lockedSlotIds))
+                        ->lockForUpdate()
+                        ->first();
+                }
 
                 if (! $slot) {
                     $machine = Machine::find($machineId);
@@ -295,14 +304,16 @@ class WorkOrderInventoryService
                 $item->machine_slot_label = $slot->slot_label;
                 $item->save();
 
-                $slot->update([
-                    'is_reserved'        => true,
-                    'work_order_id'      => $workOrder->id,
-                    'work_order_item_id' => $item->id,
-                    'work_order_number'  => $workOrder->invoice_number,
-                    'reserved_at'        => now(),
-                    'released_at'        => null,
-                ]);
+                if (! $slot->is_reserved || (int) $slot->work_order_id !== (int) $workOrder->id) {
+                    $slot->update([
+                        'is_reserved'        => true,
+                        'work_order_id'      => $workOrder->id,
+                        'work_order_item_id' => $item->id,
+                        'work_order_number'  => $workOrder->invoice_number,
+                        'reserved_at'        => now(),
+                        'released_at'        => null,
+                    ]);
+                }
             }
 
             $mainExists = MainInventorySlot::where('work_order_id', $workOrder->id)->exists();

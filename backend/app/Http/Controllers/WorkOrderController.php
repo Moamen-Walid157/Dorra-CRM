@@ -22,6 +22,7 @@ use App\Services\WorkOrderInventoryService;
 use App\Services\ClientBalanceService;
 use App\Services\ClientPricingService;
 use App\Services\WorkOrderStatusService;
+use App\Services\WorkOrderPdfInbox;
 use App\Services\WorkOrderStockService;
 use App\Models\OrderAction;
 use App\Services\WorkOrderItemBarcodeService;
@@ -308,6 +309,17 @@ class WorkOrderController extends Controller
             }
         }
 
+        $localPdfToken = is_string($payload['local_pdf_token'] ?? null) ? $payload['local_pdf_token'] : '';
+        if ($localPdfToken !== '') {
+            $inboxError = app(WorkOrderPdfInbox::class)->validateToken($localPdfToken);
+            if ($inboxError !== null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $inboxError,
+                ], 422);
+            }
+        }
+
         try {
             $plannedStock = $this->workOrderStockService->buildPlan($payload, (int) $payload['client_id']);
         } catch (ValidationException $e) {
@@ -414,11 +426,6 @@ class WorkOrderController extends Controller
                 $this->clientBalanceService->chargeOnConfirm($workOrder->fresh(), Auth::id());
             }
 
-            // Store PDF file in folder named with client name (Laravel storage)
-            if ($request->hasFile('pdf_file')) {
-                $this->storeWorkOrderPdf($workOrder, $request->file('pdf_file'), (int) $payload['client_id']);
-            }
-
             // Reserve machine / main warehouse slots for ready products (quantities via ready_products, or legacy ready_product_ids = 1 each)
             $readyInput = $payload['ready_products'] ?? $payload['ready_product_ids'] ?? [];
             if (! empty($readyInput) && is_array($readyInput)) {
@@ -442,6 +449,24 @@ class WorkOrderController extends Controller
                 'message' => collect($e->errors())->flatten()->first(),
                 'errors' => $e->errors(),
             ], 422);
+        }
+
+        // PDF bytes stay off the database transaction: rename the staged file, or move the upload.
+        if ($workOrder && $localPdfToken !== '') {
+            try {
+                app(WorkOrderPdfInbox::class)->attachToWorkOrder($workOrder, $localPdfToken, (int) $payload['client_id']);
+                $workOrder->refresh();
+            } catch (\Throwable $e) {
+                report($e);
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'تم حفظ الفاتورة لكن تعذر حفظ ملف PDF: '.$e->getMessage(),
+                ], 500);
+            }
+        } elseif ($workOrder && $request->hasFile('pdf_file')) {
+            $this->storeWorkOrderPdf($workOrder, $request->file('pdf_file'), (int) $payload['client_id']);
+            $workOrder->refresh();
         }
 
         $inventoryWarning = null;
@@ -478,7 +503,10 @@ class WorkOrderController extends Controller
                 $workOrder = $this->autoStartExecution($workOrder);
             } catch (\Throwable $e) {
                 report($e);
-                $executionWarning = 'تم حفظ الفاتورة لكن تعذّر بدء التنفيذ تلقائياً: '.$e->getMessage();
+                $reason = $e instanceof ValidationException
+                    ? (collect($e->errors())->flatten()->first() ?: $e->getMessage())
+                    : $e->getMessage();
+                $executionWarning = 'تم حفظ الفاتورة لكن تعذّر بدء التنفيذ تلقائياً: '.$reason;
             }
         }
 
@@ -522,25 +550,7 @@ class WorkOrderController extends Controller
 
     private function queueWorkOrderSubmittedClientEmail(WorkOrder $workOrder): void
     {
-        $workOrderId = (int) $workOrder->id;
-        dispatch(function () use ($workOrderId) {
-            $fresh = WorkOrder::with('client')->find($workOrderId);
-            if (! $fresh) {
-                return;
-            }
-            $email = trim((string) ($fresh->client?->email ?? ''));
-            if ($email === '' || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                return;
-            }
-            try {
-                Mail::to($email)->queue(new WorkOrderSubmittedMail($fresh));
-            } catch (\Throwable $e) {
-                Log::warning('Work order submitted client email failed', [
-                    'work_order_id' => $fresh->id,
-                    'message'       => $e->getMessage(),
-                ]);
-            }
-        })->afterResponse();
+        \App\Support\DetachedArtisan::run('submitted-mail', (int) $workOrder->id);
     }
 
     /**
@@ -676,7 +686,10 @@ class WorkOrderController extends Controller
             $wo = $this->autoStartExecution($wo->fresh());
         } catch (\Throwable $e) {
             report($e);
-            $executionWarning = 'تم الاعتماد لكن تعذّر بدء التنفيذ تلقائياً: '.$e->getMessage();
+            $reason = $e instanceof ValidationException
+                ? (collect($e->errors())->flatten()->first() ?: $e->getMessage())
+                : $e->getMessage();
+            $executionWarning = 'تم الاعتماد لكن تعذّر بدء التنفيذ تلقائياً: '.$reason;
         }
 
         $message = $due
@@ -759,7 +772,10 @@ class WorkOrderController extends Controller
             $workOrder = $this->autoStartExecution($workOrder->fresh());
         } catch (\Throwable $e) {
             report($e);
-            $executionWarning = 'تم التأكيد لكن تعذّر بدء التنفيذ تلقائياً: '.$e->getMessage();
+            $reason = $e instanceof ValidationException
+                ? (collect($e->errors())->flatten()->first() ?: $e->getMessage())
+                : $e->getMessage();
+            $executionWarning = 'تم التأكيد لكن تعذّر بدء التنفيذ تلقائياً: '.$reason;
         }
 
         return response()->json([
@@ -859,7 +875,10 @@ class WorkOrderController extends Controller
         }
 
         $oldPath = $workOrder->pdf_file_path;
-        $path = $file->storeAs($dir, $filename, 'local');
+        Storage::disk('local')->makeDirectory($dir);
+        $absoluteDir = Storage::disk('local')->path($dir);
+        $file->move($absoluteDir, $filename);
+        $path = $dir.'/'.$filename;
         $workOrder->update(['pdf_file_path' => $path]);
 
         if ($oldPath && $oldPath !== $path && Storage::disk('local')->exists($oldPath)) {
@@ -1043,22 +1062,7 @@ class WorkOrderController extends Controller
         });
 
         $workOrder = $this->workOrderExecutionService->initializeWorkOrderSteps($workOrder->id);
-        $workOrderId = (int) $workOrder->id;
-        dispatch(function () use ($workOrderId) {
-            $fresh = WorkOrder::with('client')->find($workOrderId);
-            $email = trim((string) ($fresh?->client?->email ?? ''));
-            if (! $fresh || $email === '') {
-                return;
-            }
-            try {
-                Mail::to($email)->queue(new WorkOrderStartedMail($fresh));
-            } catch (\Throwable $e) {
-                Log::warning('Work order started client email failed', [
-                    'work_order_id' => $fresh->id,
-                    'message'       => $e->getMessage(),
-                ]);
-            }
-        })->afterResponse();
+        \App\Support\DetachedArtisan::run('started-mail', (int) $workOrder->id);
 
         return $workOrder->fresh() ?? $workOrder;
     }

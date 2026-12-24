@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { clientApi, workOrderApi, Client } from "@/lib/api"
 import type { WorkOrder } from "@/lib/api"
-import { Search, Receipt, Pencil, FileText, Package, Layers, Database, UserPlus } from "lucide-react"
+import { Search, Receipt, Pencil, FileText, Package, Layers, Database, UserPlus, Loader2 } from "lucide-react"
 import { ClientInventoryDialog } from "@/components/dashboard/client-inventory-dialog"
 
 const SECTION_ICONS: Record<string, React.ReactNode> = {
@@ -289,10 +289,27 @@ export function AddWorkOrderPanel({
                 onFocus={() => searchQuery.trim() && setSuggestOpen(true)}
                 onBlur={() => setTimeout(() => setSuggestOpen(false), 200)}
                 placeholder="كود العميل، الاسم، أو رقم الهاتف..."
-                className="bg-white border-slate-200 pr-10"
+                className="bg-white border-slate-200 pr-10 pl-10"
+                aria-busy={clientsLoading}
               />
               <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-              {suggestOpen && suggestions.length > 0 && (
+              {clientsLoading && (
+                <Loader2
+                  className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-slate-700 pointer-events-none"
+                  aria-hidden
+                />
+              )}
+              {suggestOpen && clientsLoading && searchQuery.trim() !== "" && (
+                <div
+                  className="absolute z-10 w-full mt-1 px-4 py-4 bg-white border border-slate-200 rounded-lg shadow-lg flex items-center justify-center gap-2 text-slate-700"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <Loader2 className="h-5 w-5 animate-spin text-slate-800" />
+                  <span className="text-sm font-medium">جاري تحميل العملاء...</span>
+                </div>
+              )}
+              {suggestOpen && !clientsLoading && suggestions.length > 0 && (
                 <ul
                   className="absolute z-10 w-full mt-1 py-1 bg-white border border-slate-200 rounded-lg shadow-lg max-h-60 overflow-auto"
                   role="listbox"
@@ -313,9 +330,6 @@ export function AddWorkOrderPanel({
                     </li>
                   ))}
                 </ul>
-              )}
-              {clientsLoading && (
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">جاري التحميل...</span>
               )}
             </div>
           </div>

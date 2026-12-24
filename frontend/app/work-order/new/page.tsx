@@ -440,7 +440,7 @@ export default function NewWorkOrderPage() {
   const [saveProgressLabel, setSaveProgressLabel] = useState("جاري حفظ أمر الشغل")
   const [saveProgressSteps, setSaveProgressSteps] = useState<WorkOrderSaveStep[]>([])
   /** Holds the fully-built payload + pdf file waiting for user confirmation */
-  const pendingSaveRef = useRef<{ payload: CreateWorkOrderData & Record<string, unknown>; pdfFile: File | null } | null>(null)
+  const pendingSaveRef = useRef<{ payload: CreateWorkOrderData & Record<string, unknown>; pdfFile: File | null; localPdfToken?: string } | null>(null)
   const [inventorySource, setInventorySource] = useState<'company' | 'client'>('company')
   const [selectedClientInventoryId, setSelectedClientInventoryId] = useState<number | null>(null)
   const [clientInventoryQuantity, setClientInventoryQuantity] = useState("")
@@ -1070,7 +1070,9 @@ export default function NewWorkOrderPage() {
       let changed = false
       const merged = [...prev]
       for (const job of jobs) {
-        const key = `${job.file.name}:${job.file.size}:${job.file.lastModified}`
+        const key = job.stagingToken
+          ? `staged:${job.stagingToken}`
+          : `${job.file.name}:${job.file.size}:${job.file.lastModified}`
         if (!names.has(key)) {
           names.add(key)
           merged.push(job.file)
@@ -1112,9 +1114,12 @@ export default function NewWorkOrderPage() {
     const failures: string[] = []
     for (let index = 0; index < jobs.length; index++) {
       const job = jobs[index]!
+      const jobName = job.file.name.replace(/\.pdf$/i, "")
       const formData = new FormData()
-      formData.append("pdf", job.file, job.file.name)
-      formData.append("job_name", job.file.name.replace(/\.pdf$/i, ""))
+      if (!job.stagingToken) {
+        formData.append("pdf", job.file, job.file.name)
+      }
+      formData.append("job_name", jobName)
       formData.append("copies", String(Math.max(1, job.copies)))
       formData.append("faces", job.faces)
       formData.append("colors", job.colors || "1")
@@ -1140,12 +1145,49 @@ export default function NewWorkOrderPage() {
       try {
         onProgress?.(
           Math.round((index / jobs.length) * 100),
-          `جاري إرسال الملف ${index + 1} من ${jobs.length} للطابعة`
+          `جاري نسخ ${job.file.name} إلى الماكينة`
         )
-        const printRes = await machineApi.submitPrintJob(job.machineId, formData, (uploadPct) => {
-          const overall = Math.round(((index + uploadPct / 100) / jobs.length) * 100)
-          onProgress?.(overall, `جاري رفع ${job.file.name} (${uploadPct}%)`)
-        })
+        const pages = job.pages != null && job.pages > 0 ? job.pages : undefined
+        const colorFactor = (() => {
+          const c = String(job.colors || "1").toLowerCase()
+          if (c === "black" || c === "inkjet" || c === "اسود" || c === "أسود") return 1
+          const n = Number(c)
+          return Number.isFinite(n) && n > 0 ? Math.min(7, Math.floor(n)) : 1
+        })()
+        const printPayload = {
+          job_name: jobName,
+          copies: Math.max(1, job.copies),
+          faces: job.faces,
+          colors: job.colors || "1",
+          submit_mode: job.submitMode || "queue",
+          pages,
+          estimated_impressions: pages ? colorFactor * pages * Math.max(1, job.copies) : undefined,
+        }
+        let printRes = workOrderId && workOrderId > 0 && index === 0
+          ? await machineApi.submitStoredPrintJob(job.machineId, {
+              work_order_id: workOrderId,
+              ...printPayload,
+            })
+          : null
+        const storedMissing = (printRes?.message || "").includes("غير محفوظ")
+        if ((!printRes || storedMissing) && job.stagingToken) {
+          printRes = await machineApi.submitStagedPrintJob(job.machineId, {
+            staging_token: job.stagingToken,
+            work_order_id: workOrderId && workOrderId > 0 ? workOrderId : undefined,
+            ...printPayload,
+          })
+        } else if (!printRes || storedMissing) {
+          printRes = await machineApi.submitPrintJob(job.machineId, formData, (uploadPct) => {
+            const overall = Math.round(((index + uploadPct / 100) / jobs.length) * 100)
+            onProgress?.(overall, `جاري رفع ${job.file.name} (${uploadPct}%)`)
+          })
+        }
+        if (printRes.success) {
+          onProgress?.(
+            Math.round(((index + 1) / jobs.length) * 100),
+            `تم إرسال ${job.file.name} من الملف المحفوظ`
+          )
+        }
         if (printRes.success) okCount += 1
         else failures.push(`${job.file.name}: ${printRes.message || "فشل الإرسال"}`)
       } catch {
@@ -1202,13 +1244,15 @@ export default function NewWorkOrderPage() {
     const hasDfeJobs = !asDraft && pendingDfeJobsRef.current.length > 0
     beginSaveProgress(
       [
-        { key: "save", label: hasPdf ? "حفظ أمر الشغل ورفع الملف" : "حفظ أمر الشغل", state: "run" },
+        { key: "save", label: hasPdf ? "حفظ أمر الشغل والملف" : "حفظ أمر الشغل", state: "run" },
         { key: "execution", label: "بدء التنفيذ", state: asDraft ? "skip" : "wait" },
         { key: "receipt", label: "طباعة إيصال العميل", state: asDraft ? "skip" : "wait" },
         { key: "printer", label: "إرسال الملفات للطابعة", state: hasDfeJobs ? "wait" : "skip" },
         { key: "barcodes", label: "طباعة باركود التنفيذ", state: asDraft ? "skip" : "wait" },
       ],
-      hasPdf ? "جاري رفع الملف وحفظ أمر الشغل" : "جاري حفظ أمر الشغل"
+      hasPdf
+        ? (pendingDfeJobsRef.current.some((job) => job.stagingToken) ? "جاري حفظ أمر الشغل ونقل الملف" : "جاري رفع الملف وحفظ أمر الشغل")
+        : "جاري حفظ أمر الشغل"
     )
 
     const sectionsPayload = normalizeSectionsForWorkOrderApi(allSections)
@@ -1345,6 +1389,7 @@ export default function NewWorkOrderPage() {
     }
     // Only send the first PDF file to the API (backend supports one file)
     const firstPdf = pdfFiles.length > 0 ? pdfFiles[0] : null
+    const firstLocalPdfToken = pendingDfeJobsRef.current.find((job) => job.stagingToken)?.stagingToken || ""
 
     const balance =
       clientContext?.balance ??
@@ -1367,6 +1412,7 @@ export default function NewWorkOrderPage() {
       pendingSaveRef.current = {
         payload: payload as CreateWorkOrderData & Record<string, unknown>,
         pdfFile: firstPdf,
+        localPdfToken: firstLocalPdfToken,
       }
       setSaving(false)
       closeSaveProgress()
@@ -1374,13 +1420,18 @@ export default function NewWorkOrderPage() {
       return
     }
 
-    if (firstPdf) {
+    if (firstLocalPdfToken) {
+      setSaveProgressLabel("جاري حفظ أمر الشغل ونقل الملف")
+      setSaveProgressPercent(18)
+    } else if (firstPdf) {
       setSaveProgressLabel("جاري رفع الملف")
     }
     let res: Awaited<ReturnType<typeof workOrderApi.create>>
     let serverWaitTimer: number | null = null
     try {
-      res = firstPdf
+      res = firstLocalPdfToken
+        ? await workOrderApi.create({ ...payload, local_pdf_token: firstLocalPdfToken } as CreateWorkOrderData)
+        : firstPdf
         ? await workOrderApi.createWithPdf((() => {
             const formData = new FormData()
             formData.append("data", JSON.stringify(payload))
@@ -1439,7 +1490,7 @@ export default function NewWorkOrderPage() {
         !asDraft && createdStatus !== "draft" && pendingDfeJobsRef.current.length > 0
           ? (async () => {
               setSaveStep("printer", "run")
-              setSaveProgressLabel("جاري إرسال الملفات للطابعة")
+              setSaveProgressLabel("جاري نسخ الملف للماكينة")
               try {
                 await submitPendingDfeJobs(createdId, (pct, label) => {
                   setSaveProgressPercent(50 + Math.round(pct * 0.3))
@@ -1464,13 +1515,21 @@ export default function NewWorkOrderPage() {
           Boolean(execData.execution_barcode_start)
         setSaveStep("execution", alreadyStarted ? "done" : "run")
         setSaveProgressPercent(44)
+        let startError = ""
         if (!alreadyStarted) {
           setSaveProgressLabel("جاري بدء التنفيذ")
           try {
             const execRes = await workOrderApi.startExecution(createdId)
-            if (execRes.success && execRes.data) execData = execRes.data
-          } catch {
-            /* keep create payload */
+            if (execRes.success && execRes.data) {
+              execData = execRes.data
+            } else if ((execRes.message || "").includes("تم بدء التنفيذ بالفعل")) {
+              const refreshed = await workOrderApi.get(createdId)
+              if (refreshed.data) execData = refreshed.data
+            } else {
+              startError = execRes.message || res.message || ""
+            }
+          } catch (error) {
+            startError = error instanceof Error ? error.message : ""
           }
         }
         const startedOk =
@@ -1480,7 +1539,7 @@ export default function NewWorkOrderPage() {
         showAppToast(
           startedOk
             ? res.message || "تم حفظ الفاتورة وبدء التنفيذ بنجاح"
-            : "تم حفظ الفاتورة — تعذر بدء التنفيذ التلقائي",
+            : `تم حفظ الفاتورة — تعذر بدء التنفيذ التلقائي${startError ? `: ${startError}` : ""}`,
           startedOk ? "success" : "warning"
         )
 
@@ -1584,6 +1643,7 @@ export default function NewWorkOrderPage() {
         pendingSaveRef.current = {
           payload: payload as CreateWorkOrderData & Record<string, unknown>,
           pdfFile: firstPdf,
+          localPdfToken: firstLocalPdfToken,
         }
         setStockError(null)
         setSaveError(null)
@@ -1608,7 +1668,7 @@ export default function NewWorkOrderPage() {
     setShowInsufficientBalanceModal(false)
     pendingSaveRef.current = null
     setSaving(true)
-    const { payload: basePayload, pdfFile } = pending
+    const { payload: basePayload, pdfFile, localPdfToken } = pending
     beginSaveProgress(
       [
         { key: "save", label: pdfFile ? "حفظ أمر الشغل ورفع الملف" : "حفظ أمر الشغل", state: "run" },
@@ -1623,7 +1683,9 @@ export default function NewWorkOrderPage() {
       pending_reason: 'insufficient_balance' as const,
       pending_note: 'رصيد العميل غير كافٍ — بانتظار مراجعة المحاسب والاعتماد',
     }
-    const res = pdfFile
+    const res = localPdfToken
+      ? await workOrderApi.create({ ...payload, local_pdf_token: localPdfToken } as CreateWorkOrderData)
+      : pdfFile
       ? await workOrderApi.createWithPdf((() => {
           const formData = new FormData()
           formData.append("data", JSON.stringify(payload))
@@ -2097,7 +2159,16 @@ export default function NewWorkOrderPage() {
                   }}
                   priceListOverrides={Object.keys(priceListOverrides).length > 0 ? priceListOverrides : null}
                   onPendingPrintJobs={handlePendingPrintJobs}
-                  onPageCountChange={setPdfPageCount}
+                  onPageCountChange={(count) => {
+                    if (count != null) {
+                      setPdfPageCount(count)
+                      return
+                    }
+                    // View2 clears its file list after the lines are added; keep the counted total.
+                    if (pendingDfeJobsRef.current.length === 0 && pdfFiles.length === 0) {
+                      setPdfPageCount(null)
+                    }
+                  }}
                   hidePrices={hidePrices}
                 />
               </CardContent>

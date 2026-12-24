@@ -65,11 +65,6 @@ final class HpDfePrintService
             throw new RuntimeException('ملف PDF غير صالح.');
         }
 
-        $jmf = null;
-        if ($cfg['dfe_host'] !== '') {
-            $jmf = $this->probeJmf($cfg['dfe_host'], (int) $cfg['jmf_port']);
-        }
-
         $jobsRoot = $cfg['jobs_root'];
         if ($jobsRoot === '') {
             throw new RuntimeException('تعذر بناء مسار مجلد Jobs. اضبط share_host أو HP_DFE_JOBS_ROOT.');
@@ -88,8 +83,23 @@ final class HpDfePrintService
         }
 
         $assetPath = $this->joinPath($assetDir, $remoteName);
-        if (! @copy($localPath, $assetPath)) {
+        $partialPath = $assetPath.'.part';
+        if (is_file($partialPath)) {
+            @unlink($partialPath);
+        }
+        if (! @copy($localPath, $partialPath)) {
+            @unlink($partialPath);
             throw new RuntimeException("فشل نسخ الملف إلى {$assetPath}");
+        }
+        if (is_file($assetPath)) {
+            @unlink($assetPath);
+        }
+        if (! @rename($partialPath, $assetPath)) {
+            $renamed = @copy($partialPath, $assetPath);
+            @unlink($partialPath);
+            if (! $renamed) {
+                throw new RuntimeException("فشل نسخ الملف إلى {$assetPath}");
+            }
         }
 
         $fileUrl = $this->buildFileUrl($cfg['share_host'], $cfg['jobs_share_name'], $cfg['asset_folder'], $remoteName);
@@ -139,6 +149,10 @@ final class HpDfePrintService
             'jdf' => $remoteJdf,
         ]);
 
+        if ($cfg['dfe_host'] !== '') {
+            \App\Support\DetachedArtisan::run('jmf-probe', (int) $machine->id);
+        }
+
         return [
             'ok' => true,
             'job_id' => $jobId,
@@ -152,8 +166,25 @@ final class HpDfePrintService
             'press_queue' => (string) $cfg['press_queue'],
             'asset_unc' => $assetPath,
             'jdf_unc' => $remoteJdf,
-            'jmf' => $jmf,
+            'jmf' => null,
         ];
+    }
+
+    /**
+     * @return array{ok: bool, status: int|null, message: string, body?: string}
+     */
+    public function probeMachineJmf(Machine $machine): array
+    {
+        $cfg = $this->resolveConnection($machine);
+        if ($cfg['dfe_host'] === '') {
+            return [
+                'ok' => false,
+                'status' => null,
+                'message' => 'عنوان الـ DFE غير مضبوط.',
+            ];
+        }
+
+        return $this->probeJmf($cfg['dfe_host'], (int) $cfg['jmf_port']);
     }
 
     /**

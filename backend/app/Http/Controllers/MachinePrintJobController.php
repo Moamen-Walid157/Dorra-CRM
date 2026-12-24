@@ -5,12 +5,12 @@ namespace App\Http\Controllers;
 use App\Models\Machine;
 use App\Models\MachinePrintJob;
 use App\Models\WorkOrder;
-use App\Services\HpDfeAuditService;
 use App\Services\HpDfePrintService;
-use App\Support\HpDfeImpressionsSync;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Throwable;
 
@@ -18,21 +18,25 @@ class MachinePrintJobController extends Controller
 {
     public function __construct(
         private readonly HpDfePrintService $printService,
-        private readonly HpDfeAuditService $auditService,
     ) {
     }
 
     /** POST /api/machines/{machine}/print-jobs — send one PDF to Production Pro via JDF hot folder */
     public function store(Request $request, Machine $machine): JsonResponse
     {
+        $useStoredPdf = $request->boolean('use_stored_pdf');
+        $stagingToken = is_string($request->input('staging_token')) ? trim((string) $request->input('staging_token')) : '';
+        $useStagedPdf = $stagingToken !== '';
         $validated = $request->validate([
-            'pdf' => 'required|file|mimes:pdf|max:' . (2 * 1024 * 1024), // KB → ~2GB
+            'pdf' => (($useStoredPdf || $useStagedPdf) ? 'nullable' : 'required').'|file|mimes:pdf|max:' . (2 * 1024 * 1024), // KB → ~2GB
             'job_name' => 'nullable|string|max:120',
             'copies' => 'nullable|integer|min:1|max:999999',
             'faces' => 'nullable|in:1,2',
             'colors' => 'nullable|string|max:40',
             'submit_mode' => 'nullable|in:queue,held',
-            'work_order_id' => 'nullable|integer|exists:work_orders,id',
+            'work_order_id' => ($useStoredPdf ? 'required' : 'nullable').'|integer|exists:work_orders,id',
+            'use_stored_pdf' => 'nullable|boolean',
+            'staging_token' => 'nullable|string|size:32',
             'estimated_impressions' => 'nullable|integer|min:0|max:99999999',
             'pages' => 'nullable|integer|min:0|max:9999999',
         ]);
@@ -45,10 +49,37 @@ class MachinePrintJobController extends Controller
         }
 
         try {
+            $originalFilename = 'job.pdf';
             $pdf = $request->file('pdf');
+            if ($useStagedPdf) {
+                $inbox = app(\App\Services\WorkOrderPdfInbox::class);
+                $inboxError = $inbox->validateToken($stagingToken);
+                if ($inboxError !== null) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => $inboxError,
+                    ], 422);
+                }
+                $pdf = $inbox->pdfPath($stagingToken);
+                $originalFilename = $inbox->originalName($stagingToken);
+            } elseif ($useStoredPdf) {
+                $workOrder = WorkOrder::query()->find((int) $validated['work_order_id']);
+                $relativePath = is_string($workOrder?->pdf_file_path) ? $workOrder->pdf_file_path : '';
+                if ($relativePath === '' || ! Storage::disk('local')->exists($relativePath)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'ملف أمر الشغل غير محفوظ على السيرفر.',
+                    ], 422);
+                }
+                $pdf = Storage::disk('local')->path($relativePath);
+                $originalFilename = basename($relativePath);
+            } elseif ($pdf instanceof UploadedFile) {
+                $originalFilename = $pdf->getClientOriginalName();
+            }
+
             $copies = (int) ($validated['copies'] ?? 1);
             $faces = (string) ($validated['faces'] ?? '1');
-            $jobName = (string) ($validated['job_name'] ?? pathinfo($pdf->getClientOriginalName(), PATHINFO_FILENAME));
+            $jobName = (string) ($validated['job_name'] ?? pathinfo($originalFilename, PATHINFO_FILENAME));
             $result = $this->printService->submitPdf(
                 $machine,
                 $pdf,
@@ -57,7 +88,7 @@ class MachinePrintJobController extends Controller
                 $faces,
                 (string) ($validated['colors'] ?? '1'),
                 (string) ($validated['submit_mode'] ?? HpDfePrintService::MODE_QUEUE),
-                $pdf->getClientOriginalName()
+                $originalFilename
             );
 
             $record = null;
@@ -71,34 +102,33 @@ class MachinePrintJobController extends Controller
                         ? $this->printService->estimateImpressions($colorCode, $pages, $copies)
                         : null);
 
-                // Snapshot press ProductionCounter before this job starts.
-                $counterBefore = $this->auditService->readPressProductionCounter($machine);
-
                 $record = MachinePrintJob::query()->create([
                     'work_order_id' => $validated['work_order_id'] ?? null,
                     'machine_id' => $machine->id,
                     'submitted_by' => auth()->id(),
                     'dfe_job_id' => $result['job_id'],
                     'job_name' => $result['job_name'],
-                    'original_filename' => $pdf->getClientOriginalName(),
+                    'original_filename' => $originalFilename,
                     'copies' => $result['copies'],
                     'faces' => $result['faces'],
                     'colors' => $result['colors'],
                     'submit_mode' => $result['submit_mode'],
                     'status' => MachinePrintJob::STATUS_SUBMITTED,
                     'estimated_impressions' => $estimated,
-                    'machine_counter_before' => $counterBefore,
+                    'machine_counter_before' => null,
                     'asset_unc' => $result['asset_unc'] ?? null,
                     'jdf_unc' => $result['jdf_unc'] ?? null,
                 ]);
                 $result['print_job_id'] = $record->id;
                 $result['estimated_impressions'] = $estimated;
-                $result['machine_counter_before'] = $counterBefore;
+
+                $printJobId = (int) $record->id;
+                \App\Support\DetachedArtisan::run('print-counter', $printJobId);
 
                 // After response: try pulling clicks/counters (press may still be printing —
                 // scheduler will retry every minute until values land).
                 $woId = isset($validated['work_order_id']) ? (int) $validated['work_order_id'] : null;
-                HpDfeImpressionsSync::afterResponse($woId > 0 ? $woId : null);
+                \App\Support\DetachedArtisan::run('impressions-sync', $woId > 0 ? $woId : 0);
             }
 
             $autoPress = ! empty($result['auto_send_to_press']);
@@ -163,7 +193,8 @@ class MachinePrintJobController extends Controller
             ], 422);
         }
 
-        $result = $this->auditService->syncWorkOrder($workOrder->id);
+        \App\Support\DetachedArtisan::run('impressions-sync', (int) $workOrder->id);
+        $result = ['checked' => 0, 'updated' => 0];
         $rows = MachinePrintJob::query()
             ->with('machine:id,name')
             ->where('work_order_id', $workOrder->id)
@@ -179,11 +210,9 @@ class MachinePrintJobController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => $result['updated'] > 0
-                ? "تم تحديث الكلكات ({$result['updated']} مهمة)"
-                : ($rows->isEmpty()
-                    ? 'لا توجد مهام طباعة مرتبطة بهذا الأمر'
-                    : 'لا تحديث جديد من الـ DFE — إن كانت الطباعة انتهت سيظهر التقديري'),
+            'message' => $rows->isEmpty()
+                ? 'لا توجد مهام طباعة مرتبطة بهذا الأمر'
+                : 'جاري تحديث الكلكات من الماكينة',
             'data' => [
                 'sync' => $result,
                 'print_jobs' => $rows,
