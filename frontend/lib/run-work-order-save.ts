@@ -173,6 +173,19 @@ export async function runWorkOrderSave(jobId: string, snapshot: WorkOrderSaveSna
 
   if (!res.success || !res.data) {
     const message = res.message || "فشل حفظ الفاتورة"
+    if (res.error_code === "insufficient_stock") {
+      updateWorkOrderSaveJob(jobId, {
+        label: message,
+        percent: 100,
+        status: "fail",
+        retry: () => {
+          updateWorkOrderSaveJob(jobId, { status: "running", retry: undefined })
+          void runWorkOrderSave(jobId, snapshot)
+        },
+      })
+      toast(message, "warning")
+      return
+    }
     update(message, 100, { status: "fail" })
     toast(message, "error")
     return

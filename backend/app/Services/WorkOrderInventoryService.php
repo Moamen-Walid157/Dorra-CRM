@@ -293,9 +293,14 @@ class WorkOrderInventoryService
                 if (! $slot) {
                     $machine = Machine::find($machineId);
                     $machineName = $machine ? $machine->name : "ID:{$machineId}";
-                    throw ValidationException::withMessages([
-                        'inventory' => "لا توجد خانات متاحة في مخزن {$machineName}. يرجى تفريغ بعض الخانات أولاً.",
+                    if (! \App\Support\WorkOrderStockOverride::slotsAllowed()) {
+                        throw new \App\Exceptions\InsufficientInventorySlotsException("لا توجد خانات متاحة في مخزن {$machineName}");
+                    }
+                    \Illuminate\Support\Facades\Log::warning("WorkOrder {$workOrder->id}: started without a machine slot after confirmation.", [
+                        'machine_id' => $machineId,
+                        'user_id' => auth()->id(),
                     ]);
+                    continue;
                 }
 
                 $lockedSlotIds[] = $slot->id;
@@ -323,18 +328,21 @@ class WorkOrderInventoryService
                     ->first();
 
                 if (! $mainSlot) {
-                    throw ValidationException::withMessages([
-                        'inventory' => 'لا توجد خانات متاحة في المخزن الرئيسي. يرجى تفريغ بعض الخانات أولاً.',
+                    if (! \App\Support\WorkOrderStockOverride::slotsAllowed()) {
+                        throw new \App\Exceptions\InsufficientInventorySlotsException('لا توجد خانات متاحة في المخزن الرئيسي');
+                    }
+                    \Illuminate\Support\Facades\Log::warning("WorkOrder {$workOrder->id}: started without a main inventory slot after confirmation.", [
+                        'user_id' => auth()->id(),
+                    ]);
+                } else {
+                    $mainSlot->update([
+                        'is_reserved'       => true,
+                        'work_order_id'     => $workOrder->id,
+                        'work_order_number' => $workOrder->invoice_number,
+                        'reserved_at'       => now(),
+                        'released_at'       => null,
                     ]);
                 }
-
-                $mainSlot->update([
-                    'is_reserved'       => true,
-                    'work_order_id'     => $workOrder->id,
-                    'work_order_number' => $workOrder->invoice_number,
-                    'reserved_at'       => now(),
-                    'released_at'       => null,
-                ]);
             }
         });
     }

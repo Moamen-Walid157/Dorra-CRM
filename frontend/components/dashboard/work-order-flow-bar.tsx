@@ -11,7 +11,26 @@ interface WorkOrderFlowBarProps {
   onChanged: (order: WorkOrder) => void
 }
 
+interface OrderMaterialLine {
+  stock_type?: string
+  product_material_id?: number
+  product_size_id?: number
+  client_id?: number
+  quantity?: number
+  label?: string
+  farkh_type?: string
+}
+
+function materialLines(order: WorkOrder): OrderMaterialLine[] {
+  const raw = order.inventory_deduction as unknown
+  return Array.isArray(raw)
+    ? (raw as OrderMaterialLine[]).filter((line) => line?.stock_type === "material")
+    : []
+}
+
 export function WorkOrderFlowBar({ order, onChanged }: WorkOrderFlowBarProps) {
+  const [wasteIndex, setWasteIndex] = useState(0)
+  const materials = materialLines(order)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -68,7 +87,9 @@ export function WorkOrderFlowBar({ order, onChanged }: WorkOrderFlowBarProps) {
     const targets = pending.length > 0 ? pending : [{ id: "start", title: "", status: "available" }]
     for (let index = 0; index < targets.length; index += 1) {
       const step = targets[index]
-      const deduction = Array.isArray(current.inventory_deduction) ? current.inventory_deduction[0] : current.inventory_deduction
+      const currentMaterials = materialLines(current)
+      const selectedMaterial = currentMaterials[wasteIndex] ?? currentMaterials[0]
+      const deduction = selectedMaterial ?? (Array.isArray(current.inventory_deduction) ? current.inventory_deduction[0] : current.inventory_deduction)
       const last = index === targets.length - 1
       const waste = last && deduction && Number(wasteQty) > 0
         ? [{
@@ -76,6 +97,13 @@ export function WorkOrderFlowBar({ order, onChanged }: WorkOrderFlowBarProps) {
             product_size_id: Number((deduction as { product_size_id?: number }).product_size_id ?? 0),
             quantity: Number(wasteQty),
             reason: "هالك",
+            ...(selectedMaterial
+              ? {
+                  stock_type: "material",
+                  product_material_id: Number(selectedMaterial.product_material_id),
+                  client_id: Number(selectedMaterial.client_id ?? 0),
+                }
+              : {}),
           }]
         : undefined
       const res = await workOrderApi.completeExecutionStep(current.id, String(step.id), waste)
@@ -111,6 +139,21 @@ export function WorkOrderFlowBar({ order, onChanged }: WorkOrderFlowBarProps) {
       <p data-testid="flow-snapshot" className="text-sm text-slate-700">
         الحالة {order.status} / الإنتاج {order.production_status ?? "—"} / الرصيد {balance ?? "—"} / الإجمالي {order.total}
       </p>
+      {materials.length > 0 && (
+        <div className="rounded-lg border p-3 text-sm" data-testid="order-material-stock">
+          <p className="mb-1 font-semibold">خامات أمر الشغل</p>
+          <ul className="space-y-1">
+            {materials.map((line, i) => (
+              <li key={i}>
+                {line.label || "خامة"} — {line.quantity} — {Number(line.client_id) > 0 ? "مخزون العميل" : "مخزون الشركة"}
+              </li>
+            ))}
+          </ul>
+          {(order.status === "draft" || order.status === "pending") && (
+            <p className="mt-1 text-xs text-muted-foreground">تُخصم هذه الكميات عند تأكيد أمر الشغل.</p>
+          )}
+        </div>
+      )}
       {balance != null && balance < 0 && (
         <p data-testid="balance-warning" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           تنبيه: رصيد العميل سالب ({balance.toFixed(2)}).
@@ -139,7 +182,24 @@ export function WorkOrderFlowBar({ order, onChanged }: WorkOrderFlowBarProps) {
         </div>
       )}
       {order.status === "in_production" && (
-        <Input className="w-24" type="number" min={1} value={wasteQty} onChange={(e) => setWasteQty(e.target.value)} />
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span>كمية الهالك عند الإتمام</span>
+          <Input aria-label="كمية الهالك" className="w-24" type="number" min={0} value={wasteQty} onChange={(e) => setWasteQty(e.target.value)} />
+          {materials.length > 0 && (
+            <select
+              aria-label="خامة الهالك"
+              className="h-10 rounded-md border bg-background px-2 text-sm"
+              value={wasteIndex}
+              onChange={(e) => setWasteIndex(Number(e.target.value))}
+            >
+              {materials.map((line, i) => (
+                <option key={i} value={i}>
+                  {line.label || "خامة"} — {Number(line.client_id) > 0 ? "مخزون العميل" : "مخزون الشركة"}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       )}
       <div className="flex flex-wrap items-end gap-2">
         <Input className="w-28" type="number" value={creditAmount} onChange={(e) => setCreditAmount(e.target.value)} />

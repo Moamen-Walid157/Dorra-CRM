@@ -308,7 +308,9 @@ class ClientController extends Controller
                     'تنفيذ تلقائي بعد رفع الرصيد'
                 );
 
-                app(\App\Services\WorkOrderStatusService::class)->transition($lockedOrder, 'confirmed', Auth::user());
+                \App\Support\WorkOrderStockOverride::automatic(function () use ($lockedOrder) {
+                    app(\App\Services\WorkOrderStatusService::class)->transition($lockedOrder, 'confirmed', Auth::user());
+                });
             });
             } catch (\App\Exceptions\InsufficientStockException|\Illuminate\Validation\ValidationException) {
                 break;

@@ -17,7 +17,7 @@ export function WorkOrderSaveDock() {
   }, [])
 
   useEffect(() => {
-    const done = jobs.filter((job) => job.status !== "running")
+    const done = jobs.filter((job) => job.status !== "running" && !job.retry)
     if (done.length === 0) return
     const timers = done.map((job) =>
       window.setTimeout(() => dismissWorkOrderSaveJob(job.id), job.status === "fail" ? 12000 : 7000)
@@ -51,6 +51,15 @@ export function WorkOrderSaveDock() {
               إخفاء
             </button>
           </div>
+          {job.retry && (
+            <button
+              type="button"
+              className="mt-2 rounded-md bg-[#4e2775] px-3 py-1.5 text-xs font-semibold text-white"
+              onClick={job.retry}
+            >
+              إعادة محاولة حفظ أمر الشغل
+            </button>
+          )}
           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-emerald-50">
             <div
               className={`h-full rounded-full ${job.status === "fail" ? "bg-amber-500" : "bg-emerald-600"}`}

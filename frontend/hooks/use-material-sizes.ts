@@ -28,6 +28,10 @@ function parseSizes(res: { success: boolean; data?: unknown }): MaterialSizeOpti
   }))
 }
 
+export function invalidateMaterialSizes() {
+  sharedCache = null
+}
+
 function fetchMaterialSizesOnce(forceRefetch = false): Promise<MaterialSizeOption[]> {
   const now = Date.now()
   if (!forceRefetch && sharedCache && now - sharedCache.timestamp < CACHE_TTL_MS) {

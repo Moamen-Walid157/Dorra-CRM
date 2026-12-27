@@ -68,9 +68,7 @@ import { AddWorkOrderPanel } from "@/components/dashboard/add-work-order-panel"
 import { WorkOrderInvoiceHistory } from "@/components/dashboard/work-order-invoice-history"
 import DeliveryStoreTab from "@/components/dashboard/DeliveryStoreTab"
 import { BehaviorGeneralRegulationForm } from "@/components/dashboard/behavior-general-regulation-form"
-import { SheetConversionCalculator } from "@/components/dashboard/sheet-conversion-calculator"
-import { ClientMaterialsManager } from "@/components/dashboard/client-materials-manager"
-import { InventoryTypesManager } from "@/components/dashboard/inventory-types-manager"
+import { MaterialInventory } from "@/components/dashboard/material-inventory"
 import { InventoryDangerCards } from "@/components/dashboard/inventory-danger-cards"
 import { ServiceSettingsManager } from "@/components/dashboard/service-settings-manager"
 import { OperationsPriceListsManager } from "@/components/dashboard/operations-price-lists-manager"
@@ -3734,9 +3732,8 @@ function DashboardContent() {
               label: "المخزون",
               icon: <Database className="h-4 w-4" />,
               nested: [
-                { id: "store-content-types", label: "انواع المخزون" },
-                { id: "sheet-conversion", label: "محتويات المخازن" },
-                { id: "client-materials", label: "خامات العملاء" },
+                { id: "sheet-conversion", label: "مخزون الخامات" },
+                { id: "client-materials", label: "مخزون العملاء" },
               ],
             },
             {
@@ -9199,16 +9196,28 @@ function DashboardContent() {
     }
 
     // Operations - المخزون - محتويات المخازن
-    if (panelId === "operations-inventory-store-content-types") {
-      return <InventoryTypesManager />
-    }
-
-    if (panelId === "operations-inventory-sheet-conversion") {
-      return <SheetConversionCalculator />
-    }
-
-    if (panelId === "operations-inventory-client-materials") {
-      return <ClientMaterialsManager />
+    if (
+      panelId === "operations-inventory-store-content-types" ||
+      panelId === "operations-inventory-sheet-conversion" ||
+      panelId === "operations-inventory-client-materials"
+    ) {
+      const clientInventory = panelId === "operations-inventory-client-materials"
+      return (
+        <MaterialInventory
+          key={panelId}
+          initialOwner={clientInventory ? "client" : "company"}
+          onOpenMaterials={() => {
+            setActiveMainTab("operations")
+            setActiveSubtab("pre-production")
+            setActiveNestedSubtab("product-materials")
+          }}
+          onOpenSizes={() => {
+            setActiveMainTab("operations")
+            setActiveSubtab("pre-production")
+            setActiveNestedSubtab("materials-size")
+          }}
+        />
+      )
     }
 
     // Operations - Tasks - Form
@@ -9895,6 +9904,17 @@ function DashboardContent() {
                 </button>
               ))}
             </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setActiveMainTab("operations")
+                setActiveSubtab("inventory")
+                setActiveNestedSubtab("sheet-conversion")
+              }}
+            >
+              عرض مخزون الخامات
+            </Button>
           </div>
           {activeNestedSubtab === "product-materials-pricing" ? (
             <MaterialPricingManager />
@@ -9909,9 +9929,20 @@ function DashboardContent() {
     if (panelId === "operations-pre-production-materials-size") {
       return (
         <>
-          <div className="mb-4">
+          <div className="mb-4 flex flex-wrap gap-2">
             <Button variant="secondary" size="sm" className="text-right transition-all duration-200 bg-secondary text-white hover:bg-[#1d9078] hover:shadow-[0_4px_15px_rgba(36,176,148,0.35)] shadow-sm" onClick={() => setActiveNestedSubtab("")}>
               ← العودة إلى إعدادات ما قبل الانتاج
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setActiveMainTab("operations")
+                setActiveSubtab("inventory")
+                setActiveNestedSubtab("sheet-conversion")
+              }}
+            >
+              عرض مخزون الخامات
             </Button>
           </div>
           <MaterialSizesManager />

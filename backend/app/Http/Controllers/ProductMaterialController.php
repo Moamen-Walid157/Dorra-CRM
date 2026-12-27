@@ -202,6 +202,11 @@ class ProductMaterialController extends Controller
             ], 404);
         }
 
+        $blocker = app(\App\Services\MaterialStockService::class)->deletionBlocker('product_material_id', (int) $material->id);
+        if ($blocker) {
+            return response()->json(['success' => false, 'message' => $blocker], 422);
+        }
+
         $material->delete();
 
         return response()->json([

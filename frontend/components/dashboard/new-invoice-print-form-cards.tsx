@@ -1,5 +1,7 @@
 "use client"
 
+import { materialInventoryApi } from "@/lib/material-inventory"
+
 import { useState, useEffect, useMemo, useRef, useCallback, memo, type ReactNode } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -16,7 +18,6 @@ import {
 import { useWorkOrderFormOptions } from "@/hooks/use-work-order-form-options"
 import {
   productMaterialApi,
-  storeContentsApi,
   serviceGroupsApi,
   productApi,
   machineApi,
@@ -617,6 +618,13 @@ const INTERNAL_INVOICE_METADATA_LABELS = new Set([
   "pipeline_stage",
   "is_assembly",
   "printer_group_id",
+  "stock_material_id",
+  "stock_size_id",
+  "stock_quantity",
+  "stock_source",
+  "stock_base_quantity",
+  "stock_base_parts",
+  "stock_base_copies",
 ])
 
 function isInternalInvoiceMetadataLine(d: PreProductionDescriptionLine): boolean {
@@ -915,11 +923,15 @@ function NewInvoicePrintFormInner({
       return
     }
     let cancelled = false
-    storeContentsApi.getByClient(clientId).then((res) => {
+    materialInventoryApi.catalog(Number(clientId) || 0).then((res) => {
       if (cancelled) return
-      if (res.success && res.data) {
-        const item = res.data.find((row) => row.product_size_id === parseInt(printSize, 10))
-        const available = item?.quantity ?? 0
+      if (res.success && res.data && Array.isArray(res.data.rows)) {
+        const item = res.data.rows.find(
+          (row) =>
+            row.product_size_id === parseInt(printSize, 10) &&
+            row.product_material_id === parseInt(printMaterialId, 10)
+        )
+        const available = Number(clientId) > 0 ? (item?.quantity ?? 0) : 0
         if (available < effectivePaperQty) {
           setInventoryWarning({ available, required: effectivePaperQty })
         } else {
@@ -1484,6 +1496,15 @@ function NewInvoicePrintFormInner({
         { label: "أوجه الطباعة (نص)", value: facesPart },
         { label: "ماكينة الطباعة", value: printMachineDisplayName },
       ]
+      printDescriptionLines.push(
+        { label: "stock_material_id", value: String(printMaterialId) },
+        { label: "stock_size_id", value: String(printSize) },
+        { label: "stock_quantity", value: String(paperQty) },
+        { label: "stock_source", value: deductFromClientInventory ? "client" : "company" },
+      )
+      if (deductFromClientInventory) {
+        printDescriptionLines.push({ label: "مصدر الخامة", value: "مخزون العميل" })
+      }
       if (pm) {
         printDescriptionLines.push({ label: "machine_id", value: String(pm.id) })
         if (pm.printer_group_id != null && pm.printer_group_id !== undefined) {
@@ -1820,6 +1841,14 @@ function NewInvoicePrintFormInner({
         { label: "ماكينة الطباعة", value: (mMap["طباعة"]?.name ?? resolvePrinter(v.printer_group_id)) || "—" },
         { label: "الكمية الفعلية", value: String(quantity) },
       ]
+      if (Number(v.material_id) > 0) {
+        lines.push(
+          { label: "stock_material_id", value: String(v.material_id) },
+          { label: "stock_size_id", value: String(Number(v.size_id) || 0) },
+          { label: "stock_quantity", value: String(quantity) },
+          { label: "stock_source", value: "company" },
+        )
+      }
 
       // ── Compute real pricing (mirrors manual mode buildCurrentSections §1) ──
       const copies = productCopies
@@ -3532,17 +3561,9 @@ function NewInvoicePrintFormInner({
                             </p>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 pt-1">
-                          <Checkbox
-                            id="use-company-for-remaining"
-                            checked={useCompanyForRemaining}
-                            onCheckedChange={(v) => setUseCompanyForRemaining(!!v)}
-                            className="border-amber-500 data-[state=checked]:bg-amber-600 data-[state=checked]:border-amber-600"
-                          />
-                          <Label htmlFor="use-company-for-remaining" className="cursor-pointer text-amber-900 text-sm font-medium">
-                            خصم المتبقي من مخازن الشركة مع إضافة التكلفة؟
-                          </Label>
-                        </div>
+                        <p className="text-sm text-amber-800">
+                          يمكنك إتمام أمر الشغل بعد تأكيد تنبيه نقص المخزون، أو إلغاء تحديد هذا الخيار لاستخدام مخزون الشركة.
+                        </p>
                       </div>
                     )}
                   </div>

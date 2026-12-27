@@ -258,7 +258,7 @@ function receiptHiddenDetail(label: string | undefined): boolean {
   ) {
     return true
   }
-  return /^is_[a-z0-9_]+$/.test(ascii)
+  return /^is_[a-z0-9_]+$/.test(ascii) || ascii.startsWith("stock_")
 }
 
 function isOpaqueServiceLabel(label: string): boolean {

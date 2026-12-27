@@ -7,6 +7,7 @@ export type WorkOrderSaveJob = {
   percent: number
   status: WorkOrderSaveJobStatus
   invoiceNumber?: string
+  retry?: () => void
 }
 
 type Listener = () => void

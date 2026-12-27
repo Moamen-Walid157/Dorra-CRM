@@ -401,6 +401,13 @@ const SUMMARY_HIDDEN_LABELS = new Set([
   "part_index",
   "pipeline_stage",
   "is_assembly",
+  "stock_material_id",
+  "stock_size_id",
+  "stock_quantity",
+  "stock_source",
+  "stock_base_quantity",
+  "stock_base_parts",
+  "stock_base_copies",
   "الملف",
 ])
 const SUMMARY_LABEL_ALIASES: Record<string, string> = {
@@ -1444,6 +1451,10 @@ export function WorkOrderView2({
         { label: "سعر الورقة (الخامة)", value: `${price.printUnit.toFixed(2)} ج.م` },
         { label: "ماكينة الطباعة", value: printMachine?.name ?? printMachineId },
         { label: "machine_id", value: printMachineId },
+        { label: "stock_material_id", value: String(entry.materialId) },
+        { label: "stock_size_id", value: String(entry.sizeId) },
+        { label: "stock_quantity", value: String(price.sheets) },
+        { label: "stock_source", value: "company" },
       ]
       if (printMachine?.printer_group_id != null) {
         lines.push({ label: "printer_group_id", value: String(printMachine.printer_group_id) })

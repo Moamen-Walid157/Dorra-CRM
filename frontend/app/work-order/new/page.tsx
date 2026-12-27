@@ -1,5 +1,7 @@
 "use client"
 
+import { WorkOrderMaterialPreview } from "@/components/dashboard/work-order-material-preview"
+
 import React, { Fragment, useState, useEffect, useRef, useCallback, useMemo } from "react"
 import {
   Dialog,
@@ -77,6 +79,7 @@ import { printExecutionBarcodes, printItemBarcodes } from "@/lib/work-order-item
 import { prefetchCashierReceiptAssets, printWorkOrderReceiptWithCashier } from "@/lib/work-order-print"
 import { startWorkOrderSaveJob } from "@/lib/work-order-save-queue"
 import { runWorkOrderSave, WORK_ORDER_HISTORY_PATH } from "@/lib/run-work-order-save"
+import { confirmInsufficientStock } from "@/lib/stock-confirmation"
 import { cn } from "@/lib/utils"
 import {
   flattenProductionStepsOrder,
@@ -1030,10 +1033,13 @@ export default function NewWorkOrderPage() {
       }).catch(() => setClientContext(null))
     } else {
       setClientContext(null)
-      setInventorySource('company')
       setSelectedClientInventoryId(null)
     }
   }, [clientDetails?.commerce_type, client?.id])
+
+  useEffect(() => {
+    setInventorySource('company')
+  }, [client?.id])
 
   useEffect(() => {
     productSizeApi.getAll().then((res) => {
@@ -1097,14 +1103,6 @@ export default function NewWorkOrderPage() {
     if (preLineErr) {
       showAppToast(preLineErr, "error")
       return
-    }
-    if (clientDetails?.commerce_type === "press" && inventorySource === "client") {
-      const qty = parseInt(clientInventoryQuantity, 10)
-      const selectedItem = clientContext?.client_inventory.find((item) => item.id === selectedClientInventoryId)
-      if (!selectedClientInventoryId || !selectedItem?.unit || !Number.isFinite(qty) || qty < 1) {
-        showAppToast("أدخل كمية الخامة ووحدتها من مخزون العميل قبل الحفظ", "error")
-        return
-      }
     }
     setSaving(true)
     const hasPdf = pdfFiles.length > 0
@@ -1194,7 +1192,7 @@ export default function NewWorkOrderPage() {
       service_option: typeof serviceOption
       sections: PreProductionSection[]
       total: number
-      inventory_deductions?: InventoryDeductionSpec[]
+      material_inventory: boolean
       work_order_items?: WorkOrderItemInput[]
       ready_products?: { product_id: number; quantity: number; sheet_count?: number }[]
       ready_product_items?: { product_id: number; quantity: number; sheet_count: number | null }[]
@@ -1216,26 +1214,13 @@ export default function NewWorkOrderPage() {
       service_option: serviceOption,
       sections: sectionsPayload,
       total: totalPayload,
+      material_inventory: true,
+      inventory_source: inventorySource,
     }
     if (clientDetails?.commerce_type === 'press') {
       payload.payment_type = 'from_balance'
-      payload.inventory_source = inventorySource
-      payload.client_inventory_id = inventorySource === 'client' ? selectedClientInventoryId : null
-      if (inventorySource === 'client' && selectedClientInventoryId) {
-        const selectedItem = clientContext?.client_inventory.find((item) => item.id === selectedClientInventoryId)
-        const qty = parseInt(clientInventoryQuantity, 10)
-        if (Number.isFinite(qty) && qty > 0) payload.client_inventory_quantity = qty
-        if (selectedItem?.unit) payload.client_inventory_unit = selectedItem.unit
-      }
     }
     if (pdfPageCount && pdfPageCount > 0) payload.page_count = pdfPageCount
-    const sheetQty = parseInt(sheetDeductQty, 10)
-    const sheetSize = sheetSizes.find((size) => Boolean(size.farkh_type))
-    const sheetLines = sheetQty > 0 && sheetSize
-      ? [{ farkh_type: String(sheetSize.farkh_type), product_size_id: sheetSize.id, sheet_quantity: sheetQty }]
-      : []
-    const deductionLines = [...inventoryDeductions, ...sheetLines]
-    if (deductionLines.length > 0) payload.inventory_deductions = deductionLines
     if (asDraft) payload.status = "draft"
     if (workOrderItems.length > 0) payload.work_order_items = workOrderItems
     if (readyProducts.length > 0) {
@@ -1274,12 +1259,28 @@ export default function NewWorkOrderPage() {
       return
     }
 
+    let allowInsufficientStock = false
+    if (!asDraft) {
+      const check = await workOrderApi.checkStock(payload as CreateWorkOrderData)
+      const shortages = check.success && Array.isArray(check.data?.shortages) ? check.data!.shortages : []
+      if (shortages.length > 0) {
+        allowInsufficientStock = await confirmInsufficientStock(shortages)
+        if (!allowInsufficientStock) {
+          setSaving(false)
+          return
+        }
+      }
+    }
+
     const saveJobId = startWorkOrderSaveJob(asDraft ? "حفظ مسودة أمر الشغل" : "حفظ الفاتورة")
     const jobsSnapshot = pendingDfeJobsRef.current.map((job) => ({ ...job }))
     resetInvoiceForm()
     setSaving(false)
     void runWorkOrderSave(saveJobId, {
-      payload: payload as CreateWorkOrderData,
+      payload: {
+        ...(payload as CreateWorkOrderData),
+        ...(allowInsufficientStock ? { allow_insufficient_stock: true } : {}),
+      },
       pdfFile: firstPdf,
       localPdfToken: firstLocalPdfToken,
       jobs: asDraft ? [] : jobsSnapshot,
@@ -2569,80 +2570,6 @@ export default function NewWorkOrderPage() {
                   </div>
                 )}
 
-                {!hidePrices && clientDetails?.commerce_type === 'press' && clientContext && (
-                  <div className="rounded-xl border border-border bg-card p-4 space-y-4 text-right" dir="rtl">
-                    <h3 className="font-semibold text-sm text-foreground">إعدادات أمر الشغل — مطبعة</h3>
-
-                    {/* Inventory source */}
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">مصدر المخزون</label>
-                      <RadioGroup value={inventorySource} onValueChange={(v) => setInventorySource(v as 'company' | 'client')} dir="rtl" className="flex gap-3">
-                        <div className="flex items-center gap-2 rounded-lg border p-2.5 cursor-pointer flex-1 hover:bg-muted/40">
-                          <RadioGroupItem value="company" id="inv-company" />
-                          <label htmlFor="inv-company" className="text-sm cursor-pointer">مخزون الشركة</label>
-                        </div>
-                        <div className="flex items-center gap-2 rounded-lg border p-2.5 cursor-pointer flex-1 hover:bg-muted/40">
-                          <RadioGroupItem value="client" id="inv-client" />
-                          <label htmlFor="inv-client" className="text-sm cursor-pointer">مخزون العميل</label>
-                        </div>
-                      </RadioGroup>
-                    </div>
-
-                    {/* Client inventory item selection */}
-                    {inventorySource === 'client' && (
-                      <div className="space-y-2">
-                        <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">اختر الخامة من مخزون العميل</label>
-                        {clientContext.client_inventory.length === 0 ? (
-                          <p className="text-sm text-muted-foreground">لا يوجد مخزون مسجل لهذا العميل</p>
-                        ) : (
-                          <div className="space-y-1.5">
-                            {stockError && (
-                              <p className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">{stockError}</p>
-                            )}
-                            <div className="space-y-1">
-                              <label className="text-xs font-semibold text-muted-foreground">الكمية المطلوب خصمها</label>
-                              <input
-                                type="number"
-                                min={1}
-                                value={clientInventoryQuantity}
-                                onChange={(e) => setClientInventoryQuantity(e.target.value)}
-                                className="w-full rounded-lg border px-3 py-2 text-sm"
-                                placeholder="أدخل الكمية بوحدة الخامة كما هي"
-                              />
-                            </div>
-                            {clientContext.client_inventory.map(item => (
-                              <div
-                                key={item.id}
-                                onClick={() => setSelectedClientInventoryId(
-                                  selectedClientInventoryId === item.id ? null : item.id
-                                )}
-                                className={`flex items-center justify-between rounded-lg border p-2.5 cursor-pointer transition-colors ${
-                                  selectedClientInventoryId === item.id
-                                    ? 'border-primary bg-primary/5'
-                                    : 'hover:bg-muted/40'
-                                } ${item.is_low_stock ? 'border-orange-300 bg-orange-50 dark:bg-orange-900/10' : ''}`}
-                              >
-                                <div>
-                                  <p className="text-sm font-medium">{item.item_name}</p>
-                                  <p className="text-xs text-muted-foreground">
-                                    متاح: <span className={`font-semibold ${item.is_low_stock ? 'text-orange-600' : ''}`}>
-                                      {item.quantity} {item.unit}
-                                    </span>
-                                  </p>
-                                </div>
-                                {item.is_low_stock && (
-                                  <span className="text-[10px] bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400 px-1.5 py-0.5 rounded-full font-medium">
-                                    مخزون منخفض
-                                  </span>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             )}
           </CardContent>
@@ -2664,30 +2591,12 @@ export default function NewWorkOrderPage() {
             . عند الحفظ سيتم ترحيل الأمر للمحاسب للمراجعة قبل التنفيذ.
           </p>
         )}
-        <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2" data-testid="sheet-deduct">
-          <p className="text-sm font-semibold text-slate-800">خصم ورق من المخزون</p>
-          {pdfFiles.length > 0 && (
-            <p className="text-sm text-violet-800 bg-violet-50 border border-violet-100 rounded-lg px-3 py-2" data-testid="pdf-paper-total">
-              {pdfPageCount == null
-                ? "جاري حساب إجمالي عدد الورق من الملفات المرفوعة..."
-                : `إجمالي عدد الورق من الملفات المرفوعة: ${pdfPageCount} ورقة`}
-            </p>
-          )}
-          <Input
-            type="number"
-            min={0}
-            placeholder="كمية الورق، اتركها فارغة إن لم يُخصم ورق"
-            value={sheetDeductQty}
-            onChange={(e) => {
-              sheetDeductAutoRef.current = false
-              setSheetDeductQty(e.target.value)
-            }}
-          />
-          <p className="text-xs text-slate-500">
-            {sheetSizes.find((size) => size.farkh_type)?.name ?? "لا يوجد مقاس"} / {sheetSizes.find((size) => size.farkh_type)?.farkh_type ?? "—"}
-            {pdfFiles.length > 0 ? " — يُحسب تلقائياً من ملفات PDF ويمكن تعديله يدوياً" : ""}
-          </p>
-        </div>
+        <WorkOrderMaterialPreview
+          sections={allSections}
+          clientId={Number(client?.id) || 0}
+          allFromClient={inventorySource === 'client'}
+          onAllFromClientChange={(v) => setInventorySource(v ? 'client' : 'company')}
+        />
       </div>
     </div>
 

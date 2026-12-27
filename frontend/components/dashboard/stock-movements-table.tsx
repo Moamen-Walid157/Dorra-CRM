@@ -65,6 +65,7 @@ export function StockMovementsTable({ stockType, stockId, workOrderId, title = "
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50">
                 <th className="px-2 py-2">التاريخ</th>
+                {rows.some((row) => row.label) && <th className="px-2 py-2">الخامة والمقاس</th>}
                 <th className="px-2 py-2">النوع</th>
                 <th className="px-2 py-2">الكمية</th>
                 <th className="px-2 py-2">قبل</th>
@@ -77,6 +78,7 @@ export function StockMovementsTable({ stockType, stockId, workOrderId, title = "
               {rows.map((row) => (
                 <tr key={row.id} className="border-b border-slate-100">
                   <td className="px-2 py-2">{row.created_at ?? "—"}</td>
+                  {rows.some((r) => r.label) && <td className="px-2 py-2">{row.label || "—"}</td>}
                   <td className="px-2 py-2">{TYPE_LABEL[row.type] ?? row.type}</td>
                   <td className="px-2 py-2">{row.quantity}</td>
                   <td className="px-2 py-2">{row.quantity_before}</td>

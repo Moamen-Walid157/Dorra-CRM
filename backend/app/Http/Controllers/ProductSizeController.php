@@ -139,7 +139,27 @@ class ProductSizeController extends Controller
         if ($request->has('deduct_from_roll')) {
             $data['deduct_from_roll'] = $request->boolean('deduct_from_roll');
         }
-        $size->update($data);
+        $oldName = (string) $size->name;
+        \Illuminate\Support\Facades\DB::transaction(function () use ($size, $data, $oldName) {
+            $size->update($data);
+            $newName = (string) $size->name;
+            if ($oldName !== $newName) {
+                foreach (ProductMaterial::all() as $material) {
+                    $selected = is_array($material->selected_sizes) ? $material->selected_sizes : [];
+                    $changed = false;
+                    foreach ($selected as $i => $name) {
+                        if ((string) $name === $oldName) {
+                            $selected[$i] = $newName;
+                            $changed = true;
+                        }
+                    }
+                    if ($changed) {
+                        $material->selected_sizes = array_values(array_unique($selected));
+                        $material->save();
+                    }
+                }
+            }
+        });
 
         return response()->json([
             'success' => true,
@@ -159,7 +179,24 @@ class ProductSizeController extends Controller
             ], 404);
         }
 
-        $size->delete();
+        $blocker = app(\App\Services\MaterialStockService::class)->deletionBlocker('product_size_id', (int) $size->id);
+        if ($blocker) {
+            return response()->json(['success' => false, 'message' => $blocker], 422);
+        }
+
+        \Illuminate\Support\Facades\DB::transaction(function () use ($size) {
+            foreach (ProductMaterial::all() as $material) {
+                $selected = is_array($material->selected_sizes) ? $material->selected_sizes : [];
+                if (in_array($size->name, $selected, true)) {
+                    $remaining = array_values(array_filter($selected, fn ($name) => $name !== $size->name));
+                    // An empty list means every size; keep the old name only if nothing remains
+                    // so deleting the last assigned size does not silently enable all sizes.
+                    $material->selected_sizes = $remaining !== [] ? $remaining : $selected;
+                    $material->save();
+                }
+            }
+            $size->delete();
+        });
 
         return response()->json([
             'success' => true,

@@ -485,7 +485,7 @@ class WorkOrderItemScanController extends Controller
                     }
                     $l = trim((string) ($line['label'] ?? ''));
                     $v = trim((string) ($line['value'] ?? ''));
-                    if ($l === '' && $v === '') {
+                    if (($l === '' && $v === '') || str_starts_with($l, 'stock_')) {
                         continue;
                     }
                     $lines[] = [

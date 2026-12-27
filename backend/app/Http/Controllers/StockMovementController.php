@@ -54,7 +54,23 @@ class StockMovementController extends Controller
 
     private function present(StockMovement $row): array
     {
+        $label = null;
+        if ($row->stock_type === \App\Services\MaterialStockService::TYPE) {
+            $stock = \App\Models\MaterialStock::find($row->stock_id);
+            if ($stock) {
+                $label = app(\App\Services\MaterialStockService::class)->label(
+                    (int) $stock->product_material_id,
+                    (int) $stock->product_size_id
+                );
+                if (! \App\Models\ProductMaterial::where('id', $stock->product_material_id)->exists()) {
+                    $label = $stock->label;
+                }
+                $label .= $stock->client_id > 0 ? ' (مخزون العميل)' : ' (مخزون الشركة)';
+            }
+        }
+
         return [
+            'label' => $label,
             'id' => $row->id,
             'stock_type' => $row->stock_type,
             'stock_id' => $row->stock_id,

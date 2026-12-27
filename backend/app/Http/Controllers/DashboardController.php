@@ -268,6 +268,14 @@ class DashboardController extends Controller
 
         $storesCount = $inventoryTypesCount > 0 ? $inventoryTypesCount : 1;
 
+        if (\Illuminate\Support\Facades\Schema::hasTable('material_stocks')) {
+            $companyStock = \App\Models\MaterialStock::where('client_id', 0);
+            $storeRows += (clone $companyStock)->count();
+            $totalQuantity += (int) (clone $companyStock)->sum('quantity');
+            $newRowsThisMonth += (clone $companyStock)->whereBetween('created_at', [$startOfMonth, $now])->count();
+            $storesCount = 1;
+        }
+
         return response()->json([
             'success' => true,
             'data' => [
@@ -782,6 +790,14 @@ class DashboardController extends Controller
         $inventoryTypesCount = InventoryType::count();
         $storesCount         = $inventoryTypesCount > 0 ? $inventoryTypesCount : 1;
         $totalQty            = (int)($storeRow->total_qty ?? 0);
+        if (\Illuminate\Support\Facades\Schema::hasTable('material_stocks')) {
+            $materialStats = DB::table('material_stocks')->where('client_id', 0);
+            $storeRow->rows_count = (int) $storeRow->rows_count + (clone $materialStats)->count();
+            $totalQty += (int) (clone $materialStats)->sum('quantity');
+            $storeRow->new_this_month = (int) ($storeRow->new_this_month ?? 0)
+                + (clone $materialStats)->where('created_at', '>=', $som)->count();
+            $storesCount = 1;
+        }
 
         $storesStats = [
             'total_stores'        => $storesCount,

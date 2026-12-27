@@ -501,6 +501,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/', [WorkOrderController::class, 'index']);
         Route::get('/pending', [WorkOrderController::class, 'pendingIndex']);
         Route::post('/', [WorkOrderController::class, 'store']);
+        Route::post('/stock-check', [WorkOrderController::class, 'checkStock']);
         Route::post('/{workOrder}/register-production', [WorkOrderController::class, 'registerProduction']);
         Route::post('/{workOrder}/execute', [WorkOrderController::class, 'manualExecute']);
         Route::post('/{id}/pending-assign', [WorkOrderController::class, 'pendingAssign'])->whereNumber('id');
@@ -617,6 +618,14 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     Route::get('/stock-movements', [\App\Http\Controllers\StockMovementController::class, 'index']);
+
+    Route::prefix('material-stocks')->group(function () {
+        Route::get('/', [\App\Http\Controllers\MaterialStockController::class, 'index']);
+        Route::post('/change', [\App\Http\Controllers\MaterialStockController::class, 'change']);
+        Route::get('/movements', [\App\Http\Controllers\MaterialStockController::class, 'movements']);
+        Route::get('/legacy', [\App\Http\Controllers\MaterialStockController::class, 'legacyIndex']);
+        Route::post('/legacy', [\App\Http\Controllers\MaterialStockController::class, 'resolveLegacy']);
+    });
 
     Route::prefix('store-contents')->group(function () {
         Route::get('/client/{clientId}', [StoreContentController::class, 'byClient']);

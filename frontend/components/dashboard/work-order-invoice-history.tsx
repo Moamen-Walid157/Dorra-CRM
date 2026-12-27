@@ -684,7 +684,36 @@ export function WorkOrderInvoiceHistory({ hidePrices = false, hideEdit = false, 
             if (field === "label") return { ...p, label: String(value) }
             const q = field === "quantity" ? (value as number) : p.quantity
             const u = field === "unitPrice" ? (value as number) : p.unitPrice
-            return { ...p, quantity: q, unitPrice: u, total: Math.round(q * u * 100) / 100 }
+            let descriptionLines = p.descriptionLines
+            if (field === "quantity" && descriptionLines?.some((line) => line.label === "stock_material_id")) {
+              const get = (label: string) => descriptionLines?.find((line) => line.label === label)?.value
+              const baseStock = Number(get("stock_base_quantity") ?? get("stock_quantity") ?? 0)
+              const baseParts = Number(get("stock_base_parts") ?? p.quantity ?? 0)
+              if (baseParts > 0 && Number.isFinite(baseStock)) {
+                const nextStock = Math.max(0, Math.ceil((baseStock * Math.max(0, Number(q) || 0)) / baseParts - 1e-9))
+                const nextCopies = Math.max(0, Number(q) || 0)
+                const isDynamic = descriptionLines.some((line) => line.label === "الكمية الفعلية")
+                const baseCopies = Number(get("stock_base_copies") ?? get("عدد النسخ") ?? get("الكمية") ?? baseParts)
+                descriptionLines = descriptionLines
+                  .filter((line) => !["stock_base_quantity", "stock_base_parts", "stock_base_copies"].includes(line.label))
+                  .map((line) => {
+                    if (["stock_quantity", "كمية الورق الفعلي", "عدد الورق", "الكمية الفعلية"].includes(line.label)) {
+                      return { ...line, value: String(nextStock) }
+                    }
+                    if (line.label === "عدد النسخ" || (line.label === "الكمية" && get("الملف") !== undefined)) {
+                      const copies = isDynamic ? Math.ceil((baseCopies * nextCopies) / baseParts - 1e-9) : nextCopies
+                      return { ...line, value: String(copies) }
+                    }
+                    return line
+                  })
+                descriptionLines.push(
+                  { label: "stock_base_quantity", value: String(baseStock) },
+                  { label: "stock_base_parts", value: String(baseParts) },
+                  { label: "stock_base_copies", value: String(baseCopies) },
+                )
+              }
+            }
+            return { ...p, quantity: q, unitPrice: u, total: Math.round(q * u * 100) / 100, descriptionLines }
           }),
         }
       })

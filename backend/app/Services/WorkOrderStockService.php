@@ -4,6 +4,9 @@ namespace App\Services;
 
 use App\Exceptions\InsufficientStockException;
 use App\Models\ClientInventory;
+use App\Models\MaterialStock;
+use App\Models\StoreContent;
+use Illuminate\Support\Facades\Schema;
 use App\Models\WorkOrder;
 use App\Models\WorkOrderStockLine;
 use Illuminate\Support\Facades\DB;
@@ -25,6 +28,27 @@ class WorkOrderStockService
      */
     public function buildPlan(array $payload, int $clientId): array
     {
+        $hasMaterialMetadata = false;
+        foreach ((is_array($payload['sections'] ?? null) ? $payload['sections'] : []) as $section) {
+            foreach (($section['parts'] ?? []) as $part) {
+                foreach (($part['descriptionLines'] ?? []) as $description) {
+                    if (is_array($description) && ($description['label'] ?? '') === 'stock_material_id') {
+                        $hasMaterialMetadata = true;
+                        break 3;
+                    }
+                }
+            }
+        }
+        if (! empty($payload['material_inventory']) || $hasMaterialMetadata) {
+            $allFromClient = ($payload['inventory_source'] ?? 'company') === 'client';
+
+            return app(MaterialStockService::class)->planFromSections(
+                is_array($payload['sections'] ?? null) ? $payload['sections'] : [],
+                $clientId,
+                $allFromClient
+            );
+        }
+
         $lines = [];
         foreach ($this->rawDeductionRows($payload) as $row) {
             $qty = (int) ($row['sheet_quantity'] ?? $row['quantity'] ?? 0);
@@ -72,7 +96,64 @@ class WorkOrderStockService
         return $this->mergePlan($lines);
     }
 
+    /** Read-only check used before resetting the form or uploading files. */
+    public function shortagesForPlan(array $plan): array
+    {
+        $totals = [];
+        foreach ($plan as $line) {
+            $qty = (int) ($line['quantity'] ?? 0);
+            if ($qty <= 0) {
+                continue;
+            }
+            $line = $this->redirectLegacyLine($line);
+            $type = $line['stock_type'] ?? StockService::COMPANY;
+            if ($type === MaterialStockService::TYPE) {
+                $materialId = (int) $line['product_material_id'];
+                $sizeId = (int) ($line['product_size_id'] ?? 0);
+                $owner = (int) ($line['client_id'] ?? 0);
+                $key = "material:{$materialId}:{$sizeId}:{$owner}";
+                $available = (int) (MaterialStock::where([
+                    'product_material_id' => $materialId,
+                    'product_size_id' => $sizeId,
+                    'client_id' => $owner,
+                ])->value('quantity') ?? 0);
+                $label = app(MaterialStockService::class)->label($materialId, $sizeId)
+                    .($owner > 0 ? ' (مخزون العميل)' : ' (مخزون الشركة)');
+            } elseif ($type === StockService::CLIENT) {
+                $item = ClientInventory::find((int) ($line['stock_id'] ?? 0));
+                $key = 'client:'.(int) ($line['stock_id'] ?? 0);
+                $available = (int) ($item?->quantity ?? 0);
+                $label = (string) ($item?->item_name ?? 'خامة العميل');
+            } else {
+                $farkh = (string) ($line['farkh_type'] ?? '');
+                $sizeId = (int) ($line['product_size_id'] ?? 0);
+                $store = (string) ($line['store_type'] ?? 'company');
+                $owner = (int) ($line['client_id'] ?? 0);
+                $key = "company:{$farkh}:{$sizeId}:{$store}:{$owner}";
+                $available = (int) (StoreContent::where([
+                    'farkh_type' => $farkh,
+                    'product_size_id' => $sizeId,
+                    'store_type' => $store,
+                    'client_id' => $owner,
+                ])->value('quantity') ?? 0);
+                $size = \App\Models\ProductSize::find($sizeId);
+                $label = trim(($size?->name ?? '').' / '.$farkh, ' /');
+            }
+            if (! isset($totals[$key])) {
+                $totals[$key] = ['item' => $label, 'available' => $available, 'required' => 0];
+            }
+            $totals[$key]['required'] += $qty;
+        }
+
+        return array_values(array_filter($totals, fn ($t) => $t['available'] < $t['required']));
+    }
+
     public function consume(WorkOrder $order, ?int $userId): void
+    {
+        \App\Support\WorkOrderStockOverride::run(fn () => $this->consumeStock($order, $userId));
+    }
+
+    private function consumeStock(WorkOrder $order, ?int $userId): void
     {
         DB::transaction(function () use ($order, $userId) {
             $locked = WorkOrder::where('id', $order->id)->lockForUpdate()->firstOrFail();
@@ -84,6 +165,18 @@ class WorkOrderStockService
             foreach ($this->storedPlan($locked) as $line) {
                 $qty = (int) $line['quantity'];
                 if ($qty <= 0) {
+                    continue;
+                }
+                $line = $this->redirectLegacyLine($line);
+                if ($line['stock_type'] === MaterialStockService::TYPE) {
+                    $updated = app(MaterialStockService::class)->issue(
+                        $line,
+                        $qty,
+                        $userId,
+                        'خصم أمر شغل '.($locked->invoice_number ?? $locked->id),
+                        $locked->id
+                    );
+                    $this->writeLine($locked->id, MaterialStockService::TYPE, $updated->id, $qty);
                     continue;
                 }
                 if ($line['stock_type'] === StockService::CLIENT) {
@@ -162,6 +255,11 @@ class WorkOrderStockService
      */
     public function applyDifference(WorkOrder $order, array $newPlan, ?int $userId): void
     {
+        \App\Support\WorkOrderStockOverride::run(fn () => $this->applyStockDifference($order, $newPlan, $userId));
+    }
+
+    private function applyStockDifference(WorkOrder $order, array $newPlan, ?int $userId): void
+    {
         DB::transaction(function () use ($order, $newPlan, $userId) {
             $locked = WorkOrder::where('id', $order->id)->lockForUpdate()->firstOrFail();
             if ($locked->stock_consumed_legacy) {
@@ -216,7 +314,16 @@ class WorkOrderStockService
                     continue;
                 }
                 $meta = $wantedMeta[$key];
-                if ($meta['stock_type'] === StockService::CLIENT) {
+                if ($meta['stock_type'] === MaterialStockService::TYPE) {
+                    app(MaterialStockService::class)->change(
+                        (int) $meta['stock_id'],
+                        -$qty,
+                        'OUT',
+                        $userId,
+                        'تعديل كمية أمر الشغل '.($locked->invoice_number ?? $locked->id),
+                        $locked->id
+                    );
+                } elseif ($meta['stock_type'] === StockService::CLIENT) {
                     $item = ClientInventory::findOrFail($meta['stock_id']);
                     $this->stock->issueClient($item, $qty, $userId, 'تعديل كمية أمر الشغل '.($locked->invoice_number ?? $locked->id), $locked->id);
                 } else {
@@ -247,6 +354,11 @@ class WorkOrderStockService
         if ($wasteLines === []) {
             return;
         }
+        \App\Support\WorkOrderStockOverride::run(fn () => $this->recordWaste($order, $wasteLines, $userId));
+    }
+
+    private function recordWaste(WorkOrder $order, array $wasteLines, ?int $userId): void
+    {
 
         DB::transaction(function () use ($order, $wasteLines, $userId) {
             foreach ($wasteLines as $row) {
@@ -260,6 +372,16 @@ class WorkOrderStockService
                 $reason = trim((string) ($row['reason'] ?? 'هالك أمر شغل '.($order->invoice_number ?? $order->id)));
                 if ($reason === '') {
                     $reason = 'هالك أمر شغل '.($order->invoice_number ?? $order->id);
+                }
+                if (($row['stock_type'] ?? '') === MaterialStockService::TYPE) {
+                    $clientId = (int) ($row['client_id'] ?? 0);
+                    if ($clientId !== 0 && $clientId !== (int) $order->client_id) {
+                        throw ValidationException::withMessages([
+                            'waste' => 'خامة المخزون لا تخص هذا العميل.',
+                        ]);
+                    }
+                    app(MaterialStockService::class)->issue($row, $qty, $userId, $reason, $order->id, 'WASTE');
+                    continue;
                 }
                 if (($row['stock_type'] ?? '') === StockService::CLIENT || ! empty($row['client_inventory_id'])) {
                     $item = ClientInventory::find((int) ($row['client_inventory_id'] ?? $row['stock_id'] ?? 0));
@@ -411,6 +533,12 @@ class WorkOrderStockService
         if ($quantity <= 0) {
             return;
         }
+        $line = $this->redirectStoredLine($line);
+        if ($line->stock_type === MaterialStockService::TYPE) {
+            app(MaterialStockService::class)->change((int) $line->stock_id, $quantity, 'RETURN', $userId, $reason, $workOrderId);
+
+            return;
+        }
         if ($line->stock_type === StockService::CLIENT) {
             $this->stock->returnClient($line->stock_id, $quantity, $userId, $reason, $workOrderId);
 
@@ -419,8 +547,31 @@ class WorkOrderStockService
         $this->stock->returnCompany($line->stock_id, $quantity, $userId, $reason, $workOrderId);
     }
 
+    private function redirectStoredLine(WorkOrderStockLine $line): WorkOrderStockLine
+    {
+        if ($line->stock_type !== MaterialStockService::TYPE && Schema::hasTable('material_stock_legacy_links')) {
+            $target = DB::table('material_stock_legacy_links')
+                ->where('legacy_type', $line->stock_type)
+                ->where('legacy_id', $line->stock_id)
+                ->value('material_stock_id');
+            if ($target) {
+                $line->stock_type = MaterialStockService::TYPE;
+                $line->stock_id = (int) $target;
+                $line->save();
+            }
+        }
+
+        return $line;
+    }
+
     private function takeMore(WorkOrderStockLine $line, int $quantity, ?int $userId, string $reason, int $workOrderId): void
     {
+        $line = $this->redirectStoredLine($line);
+        if ($line->stock_type === MaterialStockService::TYPE) {
+            app(MaterialStockService::class)->change((int) $line->stock_id, -$quantity, 'OUT', $userId, $reason, $workOrderId);
+
+            return;
+        }
         if ($line->stock_type === StockService::CLIENT) {
             $item = ClientInventory::findOrFail($line->stock_id);
             $this->stock->issueClient($item, $quantity, $userId, $reason, $workOrderId);
@@ -444,8 +595,75 @@ class WorkOrderStockService
      * @param  array<string, mixed>  $line
      * @return array<string, mixed>
      */
+    private function redirectLegacyLine(array $line): array
+    {
+        $type = (string) ($line['stock_type'] ?? StockService::COMPANY);
+        if ($type === MaterialStockService::TYPE || ! Schema::hasTable('material_stock_legacy_links')) {
+            return $line;
+        }
+
+        if ($type === StockService::CLIENT) {
+            $legacyId = (int) ($line['stock_id'] ?? 0);
+        } else {
+            $legacyId = (int) (StoreContent::where('farkh_type', $line['farkh_type'] ?? '')
+                ->where('product_size_id', (int) ($line['product_size_id'] ?? 0))
+                ->where('store_type', $line['store_type'] ?? 'company')
+                ->where('client_id', (int) ($line['client_id'] ?? 0))
+                ->value('id') ?? 0);
+        }
+        if ($legacyId <= 0) {
+            return $line;
+        }
+
+        $link = DB::table('material_stock_legacy_links')
+            ->where('legacy_type', $type)
+            ->where('legacy_id', $legacyId)
+            ->first();
+        if (! $link || ! $link->material_stock_id) {
+            return $line;
+        }
+        $stock = MaterialStock::find($link->material_stock_id);
+        if (! $stock) {
+            return $line;
+        }
+
+        return [
+            'stock_type' => MaterialStockService::TYPE,
+            'product_material_id' => (int) $stock->product_material_id,
+            'product_size_id' => (int) $stock->product_size_id,
+            'quantity' => (int) $line['quantity'],
+            'store_type' => $stock->client_id > 0 ? 'client' : 'company',
+            'client_id' => (int) $stock->client_id,
+            'label' => $stock->label,
+        ];
+    }
+
     private function resolveStockId(array $line): array
     {
+        $line = $this->redirectLegacyLine($line);
+        if (($line['stock_type'] ?? '') === MaterialStockService::TYPE) {
+            $row = MaterialStock::where([
+                'product_material_id' => (int) $line['product_material_id'],
+                'product_size_id' => (int) ($line['product_size_id'] ?? 0),
+                'client_id' => (int) ($line['client_id'] ?? 0),
+            ])->first();
+            if (! $row && \App\Support\WorkOrderStockOverride::canProceed()) {
+                $row = app(MaterialStockService::class)->lockOrCreate(
+                    (int) $line['product_material_id'],
+                    (int) ($line['product_size_id'] ?? 0),
+                    (int) ($line['client_id'] ?? 0)
+                );
+            }
+            if (! $row) {
+                throw new InsufficientStockException(
+                    app(MaterialStockService::class)->label((int) $line['product_material_id'], (int) ($line['product_size_id'] ?? 0)),
+                    0,
+                    (int) $line['quantity']
+                );
+            }
+
+            return ['stock_type' => MaterialStockService::TYPE, 'stock_id' => (int) $row->id, 'quantity' => (int) $line['quantity']];
+        }
         if (($line['stock_type'] ?? '') === StockService::CLIENT) {
             return [
                 'stock_type' => StockService::CLIENT,
@@ -459,6 +677,15 @@ class WorkOrderStockService
             ->where('store_type', $line['store_type'] ?? 'company')
             ->where('client_id', (int) ($line['client_id'] ?? 0))
             ->first();
+        if (! $row && \App\Support\WorkOrderStockOverride::canProceed()) {
+            $row = StoreContent::create([
+                'farkh_type' => (string) ($line['farkh_type'] ?? ''),
+                'product_size_id' => (int) ($line['product_size_id'] ?? 0),
+                'store_type' => $line['store_type'] ?? 'company',
+                'client_id' => (int) ($line['client_id'] ?? 0),
+                'quantity' => 0,
+            ]);
+        }
         if (! $row) {
             throw new InsufficientStockException(
                 (string) ($line['farkh_type'] ?? 'خامة'),

@@ -4,16 +4,8 @@ import { useState, useEffect, useRef } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { AlertTriangle, Package } from "lucide-react"
-import { storeContentsApi, productSizeApi } from "@/lib/api"
+import { materialInventoryApi, materialStockName } from "@/lib/material-inventory"
 import { playLowStockAlarm } from "@/lib/low-stock-alarm"
-
-const LOW_STOCK_THRESHOLD = 20
-
-const FARKH_TYPE_LABELS: Record<string, string> = {
-  "geer-88-66": "جاير 88×66",
-  "kamel-70-100": "كامل 70×100",
-  "teba-geer-80-60": "طبع جاير 80×60",
-}
 
 interface LowStockItem {
   sizeName: string
@@ -21,6 +13,8 @@ interface LowStockItem {
   quantity: number
   productSizeId: number
   farkhType: string
+  minimum: number
+  unit: string
 }
 
 interface InventoryDangerCardsProps {
@@ -35,36 +29,27 @@ export function InventoryDangerCards({ onGoToInventory }: InventoryDangerCardsPr
 
   useEffect(() => {
     let cancelled = false
-    Promise.all([storeContentsApi.getTotals({ store_type: 'company' }), productSizeApi.getAll()]).then(
-      ([totalsRes, sizesRes]) => {
-        if (cancelled) return
-        if (!totalsRes.success || !totalsRes.data || !sizesRes.success || !sizesRes.data) {
-          setLoading(false)
-          return
-        }
-        const rows = totalsRes.data as { farkh_type: string; product_size_id: number; quantity: number }[]
-        const sizes = sizesRes.data as { id: number; name: string }[]
-        const sizeMap = Object.fromEntries(sizes.map((s) => [String(s.id), s.name]))
-        const low: LowStockItem[] = []
-        rows.forEach((r) => {
-          if (r.quantity <= LOW_STOCK_THRESHOLD) {
-            low.push({
-              sizeName: sizeMap[String(r.product_size_id)] ?? `مقاس #${r.product_size_id}`,
-              farkhTypeLabel: FARKH_TYPE_LABELS[r.farkh_type] ?? r.farkh_type,
-              quantity: r.quantity,
-              productSizeId: r.product_size_id,
-              farkhType: r.farkh_type,
-            })
-          }
-        })
-        setItems(low)
-        // Play alarm when opening home or التشغيل tab and there is low stock (once per mount)
-        if (low.length > 0 && !hasPlayedAlarmRef.current) {
-          hasPlayedAlarmRef.current = true
-          playLowStockAlarm()
-        }
+    materialInventoryApi.catalog(0).then((res) => {
+      if (cancelled) return
+      if (!res.success || !res.data || !Array.isArray(res.data.rows)) return
+      // Alert only for materials whose stock has been recorded at least once.
+      const low: LowStockItem[] = res.data.rows
+        .filter((r) => r.id != null && r.quantity <= r.min_alert_quantity)
+        .map((r) => ({
+          sizeName: materialStockName(r),
+          farkhTypeLabel: `المقاس: ${r.size_name}`,
+          quantity: r.quantity,
+          productSizeId: r.product_size_id,
+          farkhType: String(r.product_material_id),
+          minimum: r.min_alert_quantity,
+          unit: r.unit,
+        }))
+      setItems(low)
+      if (low.length > 0 && !hasPlayedAlarmRef.current) {
+        hasPlayedAlarmRef.current = true
+        playLowStockAlarm()
       }
-    ).finally(() => { if (!cancelled) setLoading(false) })
+    }).finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [])
 
@@ -79,7 +64,7 @@ export function InventoryDangerCards({ onGoToInventory }: InventoryDangerCardsPr
           <CardTitle className="text-lg font-semibold text-red-800">تنبيه: مخزون منخفض</CardTitle>
         </div>
         <p className="text-sm text-red-700 mt-1">
-          المقاسات التالية عند {LOW_STOCK_THRESHOLD} أو أقل — يرجى التزويد
+          الخامات التالية وصلت إلى حد التنبيه المحدد لها — يرجى التزويد
         </p>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -98,7 +83,7 @@ export function InventoryDangerCards({ onGoToInventory }: InventoryDangerCardsPr
               <CardContent className="px-4 pb-4 pt-0">
                 <p className="text-xs text-red-700 mb-1">{it.farkhTypeLabel}</p>
                 <p className="text-2xl font-bold text-red-800">{it.quantity}</p>
-                <p className="text-xs text-red-600">الكمية الحالية</p>
+                <p className="text-xs text-red-600">{it.unit} — حد التنبيه {it.minimum}</p>
               </CardContent>
             </Card>
           ))}
@@ -110,7 +95,7 @@ export function InventoryDangerCards({ onGoToInventory }: InventoryDangerCardsPr
             className="border-red-300 text-red-800 hover:bg-red-100"
             onClick={onGoToInventory}
           >
-            فتح محتويات المخازن
+            فتح مخزون الخامات
           </Button>
         )}
       </CardContent>

@@ -17,6 +17,8 @@ export function hideWorkOrderDescriptionLine(label: string | undefined): boolean
     return true
   }
 
+  if (ascii.startsWith('stock_')) return true
+
   /* Backend boolean / metadata: is_assembly, is_collector, … */
   if (/^is_[a-z0-9_]+$/.test(ascii)) return true
 

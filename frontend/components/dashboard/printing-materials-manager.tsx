@@ -10,6 +10,7 @@ import { SearchableSelect } from "@/components/ui/searchable-select"
 import { AdvancedDataTable } from "@/components/dashboard/advanced-data-table"
 import { DeleteDialog } from "@/components/dashboard/delete-dialog"
 import { useMaterialSizes } from "@/hooks/use-material-sizes"
+import { materialInventoryApi, type MaterialStockRow } from "@/lib/material-inventory"
 import { Package } from "lucide-react"
 import { SectionLoader } from "@/components/ui/section-loader"
 
@@ -53,6 +54,7 @@ type MaterialApiItem = {
   weight_grams?: number | null
   colors?: Record<string, boolean> | null
   double_face?: boolean | null
+  selected_sizes?: string[] | null
 }
 
 function formatColors(colors: Record<string, boolean> | null | undefined): string {
@@ -109,6 +111,19 @@ export function PrintingMaterialsManager() {
   const [deletingRow, setDeletingRow] = useState<PrintingMaterialRow | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingDetail, setLoadingDetail] = useState(false)
+  const [selectedSizes, setSelectedSizes] = useState<string[] | null>(null)
+  const [stockRows, setStockRows] = useState<MaterialStockRow[]>([])
+  const [deleteError, setDeleteError] = useState("")
+
+  useEffect(() => {
+    let cancelled = false
+    materialInventoryApi.catalog(0).then((res) => {
+      if (!cancelled && res.success && res.data && Array.isArray(res.data.rows)) {
+        setStockRows(res.data.rows)
+      }
+    })
+    return () => { cancelled = true }
+  }, [materials])
 
   useEffect(() => {
     let cancelled = false
@@ -169,7 +184,7 @@ export function PrintingMaterialsManager() {
     name: materialName.trim(),
     material_type: materialTypeLabel,
     price: 0,
-    selected_sizes: materialSizes.map((s) => s.label),
+    selected_sizes: selectedSizes ?? materialSizes.map((s) => s.label),
     weight_grams: weightGrams.trim() ? parseInt(weightGrams, 10) || null : null,
     colors: COLOR_OPTIONS.reduce((acc, c) => ({ ...acc, [c.id]: true }), {} as Record<string, boolean>),
     double_face: true,
@@ -180,6 +195,7 @@ export function PrintingMaterialsManager() {
     setMaterialName("")
     setMaterialType("1")
     setWeightGrams("")
+    setSelectedSizes(null)
   }
 
   const handleAdd = async () => {
@@ -191,6 +207,11 @@ export function PrintingMaterialsManager() {
     // Adding a weight to an existing material (create path) requires a weight.
     if (!id && nameExists && !weightGrams.trim()) {
       if ((window as any).showToast) (window as any).showToast("اختر الوزن لإضافته لهذه الخامة", "error")
+      return
+    }
+
+    if (selectedSizes !== null && selectedSizes.length === 0) {
+      if ((window as any).showToast) (window as any).showToast("اختر مقاساً واحداً على الأقل للخامة", "error")
       return
     }
 
@@ -243,6 +264,8 @@ export function PrintingMaterialsManager() {
       const d = res.data as PrintingMaterialFull
       setId(String(d.id))
       setMaterialName(d.name)
+      const existingSizes = Array.isArray(d.selected_sizes) ? d.selected_sizes : []
+      setSelectedSizes(existingSizes.length > 0 ? existingSizes : null)
       setMaterialType(MATERIAL_TYPES.find((t) => t.label === d.material_type)?.value ?? "1")
       const w = d.weight_grams != null ? String(d.weight_grams) : ""
       setWeightGrams(WEIGHT_OPTIONS.some((o) => o.value === w) ? w : "")
@@ -264,8 +287,11 @@ export function PrintingMaterialsManager() {
       setMaterials((prev) => prev.filter((m) => String(m.id) !== deletingRow.id))
       setRows((prev) => prev.filter((r) => r.id !== deletingRow.id))
       setDeletingRow(null)
+      setDeleteError("")
       if ((window as any).showToast) (window as any).showToast("تم الحذف", "success")
     } else {
+      setDeletingRow(null)
+      setDeleteError(res.message ?? "تعذر حذف الخامة")
       if ((window as any).showToast) (window as any).showToast(res.message ?? "خطأ", "error")
     }
   }
@@ -284,7 +310,7 @@ export function PrintingMaterialsManager() {
           خامات الطباعه
         </h1>
         <p className="text-slate-500 mt-1 text-sm">
-          كتالوج تسعير الطباعة. يمكن اختيار خامة موجودة وإضافة وزن جديد لها. المقاسات المختارة لكل خامة هي التي تظهر في أمر الشغل.
+          هذه الخامات هي نفسها المستخدمة في أوامر الشغل والمخزون. كل خامة ووزن تظهر تلقائياً في المخزون بالمقاسات المحددة لها.
         </p>
       </div>
 
@@ -357,6 +383,51 @@ export function PrintingMaterialsManager() {
             </div>
           </div>
 
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label className="text-sm font-medium text-slate-700">مقاسات الخامة</Label>
+              {materialSizes.length > 0 && (
+                <button
+                  type="button"
+                  className="text-xs text-[#4e2775] underline"
+                  onClick={() => setSelectedSizes(null)}
+                >
+                  تحديد كل المقاسات
+                </button>
+              )}
+            </div>
+            {materialSizes.length === 0 ? (
+              <p className="text-xs text-slate-500">لا توجد مقاسات معرّفة. أضف المقاسات من إعدادات ما قبل الانتاج.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {materialSizes.map((size) => {
+                  const current = selectedSizes ?? materialSizes.map((s) => s.label)
+                  const checked = current.includes(size.label)
+                  return (
+                    <label
+                      key={size.id}
+                      className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm ${
+                        checked ? "border-[#4e2775] bg-[#f5f0fa] text-slate-800" : "border-slate-200 text-slate-600"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedSizes(
+                            checked ? current.filter((s) => s !== size.label) : [...current, size.label]
+                          )
+                        }
+                      />
+                      {size.label}
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+            <p className="text-xs text-slate-500">المقاسات المحددة تظهر في أمر الشغل، ولكل مقاس رصيد مستقل في المخزون.</p>
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             {id ? (
               <Button
@@ -380,6 +451,10 @@ export function PrintingMaterialsManager() {
         </CardContent>
       </Card>
 
+      {deleteError && (
+        <p role="alert" className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">{deleteError}</p>
+      )}
+
       {/* Table */}
       <Card className="border-0 shadow-lg shadow-slate-200/50 rounded-2xl overflow-hidden">
         <CardHeader className="bg-white border-b border-slate-100 px-6 py-4">
@@ -398,8 +473,23 @@ export function PrintingMaterialsManager() {
                 { header: "الوزن", accessor: "weight" },
                 { header: "الوان الطباعه", accessor: "colorsDisplay" },
                 { header: "اوجه الطباعه", accessor: "facesDisplay" },
+                { header: "المقاسات", accessor: "sizesDisplay" },
+                { header: "مخزون الشركة", accessor: "stockDisplay" },
               ]}
-              data={rows}
+              data={rows.map((row) => {
+                const stock = stockRows.filter((s) => String(s.product_material_id) === row.id)
+                const material = materials.find((m) => String(m.id) === row.id)
+                const sizes = stock.length > 0
+                  ? stock.map((s) => s.size_name)
+                  : Array.isArray(material?.selected_sizes) ? material.selected_sizes : []
+                return {
+                  ...row,
+                  sizesDisplay: sizes.length > 0 ? sizes.join("، ") : "—",
+                  stockDisplay: stock.length > 0
+                    ? stock.map((s) => `${s.size_name}: ${s.quantity}`).join("، ") + ` (${stock[0].unit})`
+                    : "—",
+                }
+              })}
               showExport={false}
               showSearch={true}
               onEdit={handleEdit}

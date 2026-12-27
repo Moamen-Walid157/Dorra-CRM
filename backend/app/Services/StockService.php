@@ -62,8 +62,13 @@ class StockService
         return DB::transaction(function () use ($farkhType, $productSizeId, $quantity, $userId, $reason, $workOrderId, $storeType, $clientId, $movementType) {
             $row = $this->lockCompanyRow($farkhType, $productSizeId, $storeType, $clientId, false);
             $available = $row ? (int) $row->quantity : 0;
-            if (! $row || $available < $quantity) {
-                throw new InsufficientStockException($this->companyLabel($farkhType, $productSizeId), $available, $quantity);
+            if (! $row) {
+                if ($workOrderId && (\App\Support\WorkOrderStockOverride::confirmed() || \App\Support\WorkOrderStockOverride::collecting())) {
+                    $row = $this->lockCompanyRow($farkhType, $productSizeId, $storeType, $clientId, true);
+                }
+                if (! $row) {
+                    throw new InsufficientStockException($this->companyLabel($farkhType, $productSizeId), $available, $quantity);
+                }
             }
             $this->apply($row, -$quantity, $movementType, $userId, $reason, $workOrderId);
 
@@ -167,8 +172,8 @@ class StockService
         return DB::transaction(function () use ($item, $quantity, $userId, $reason, $workOrderId, $movementType) {
             $row = ClientInventory::where('id', $item->id)->lockForUpdate()->first();
             $available = $row ? (int) $row->quantity : 0;
-            if (! $row || $available < $quantity) {
-                throw new InsufficientStockException($row?->item_name ?? ('خامة #'.$item->id), $available, $quantity);
+            if (! $row) {
+                throw new InsufficientStockException('خامة #'.$item->id, $available, $quantity);
             }
             $this->apply($row, -$quantity, $movementType, $userId, $reason, $workOrderId);
 
@@ -256,11 +261,14 @@ class StockService
     {
         $before = (int) $row->quantity;
         $after = $before + $delta;
-        if ($after < 0) {
+        if ($after < 0 && $delta < 0) {
             $name = $row instanceof ClientInventory
                 ? $row->item_name
                 : $this->companyLabel($row->farkh_type, (int) $row->product_size_id);
-            throw new InsufficientStockException($name, $before, abs($delta));
+            if (! \App\Support\WorkOrderStockOverride::permit($name, $before, abs($delta), $workOrderId)) {
+                throw new InsufficientStockException($name, $before, abs($delta));
+            }
+            $reason = \App\Support\WorkOrderStockOverride::reason($reason, $before, $after);
         }
 
         $row->quantity = $after;

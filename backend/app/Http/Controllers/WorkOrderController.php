@@ -230,6 +230,34 @@ class WorkOrderController extends Controller
         ]);
     }
 
+    public function checkStock(Request $request)
+    {
+        $data = $request->validate([
+            'client_id' => 'required|integer|exists:clients,id',
+            'sections' => 'required|array',
+            'sections.*' => 'array',
+            'sections.*.parts' => 'nullable|array',
+            'sections.*.parts.*' => 'array',
+            'sections.*.parts.descriptionLines' => 'nullable|array',
+            'inventory_source' => 'nullable|in:company,client',
+        ]);
+
+        try {
+            $plan = $this->workOrderStockService->buildPlan($request->all(), (int) $data['client_id']);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => collect($e->errors())->flatten()->first(),
+                'errors' => $e->errors(),
+            ], 422);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => ['shortages' => $this->workOrderStockService->shortagesForPlan($plan)],
+        ]);
+    }
+
     /**
      * Store a new work order (add invoice).
      * Accepts either application/json or multipart/form-data with "data" (JSON string) and optional "pdf_file".
@@ -998,6 +1026,16 @@ class WorkOrderController extends Controller
         try {
             $workOrder = WorkOrder::findOrFail($id);
             $workOrder = $this->autoStartExecution($workOrder, true);
+        } catch (InsufficientStockException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'item' => $e->itemName,
+                'available' => $e->available,
+                'required' => $e->required,
+                'error_code' => 'insufficient_stock',
+                'shortages' => $e->shortages,
+            ], 422);
         } catch (ValidationException $e) {
             return response()->json([
                 'success' => false,
@@ -1272,6 +1310,56 @@ class WorkOrderController extends Controller
             || $request->has('inventory_deduction')
             || $request->has('client_inventory_quantity')
             || ($request->has('client_inventory_id') && $request->input('inventory_source', $workOrder->inventory_source) === 'client');
+
+        $existingPlan = is_array($workOrder->inventory_deduction) ? $workOrder->inventory_deduction : [];
+        $usesMaterialStock = collect($existingPlan)->contains(fn ($line) => is_array($line) && ($line['stock_type'] ?? '') === \App\Services\MaterialStockService::TYPE);
+        $materialUpdate = null;
+        if (! $touchesStock && $request->input('status') !== 'cancelled'
+            && ($request->has('sections') || $request->has('client_id') || $request->has('inventory_source'))) {
+            $nextSections = $request->has('sections') && is_array($request->sections)
+                ? $request->sections
+                : (array) $workOrder->sections;
+            $nextHasMaterials = collect($nextSections)->contains(function ($section) {
+                foreach (($section['parts'] ?? []) as $part) {
+                    foreach (($part['descriptionLines'] ?? []) as $line) {
+                        if (is_array($line) && in_array($line['label'] ?? '', ['stock_material_id', 'خامة - وزن'], true)) {
+                            return true;
+                        }
+                    }
+                }
+
+                return false;
+            });
+            // A total-only adjustment replaces sections with a single price line; keep its stock plan.
+            if ($usesMaterialStock && $nextHasMaterials) {
+                $source = (string) $request->input('inventory_source', $workOrder->inventory_source ?? 'company');
+                try {
+                    $materialUpdate = $this->workOrderStockService->buildPlan([
+                        'material_inventory' => true,
+                        'sections' => $nextSections,
+                        'inventory_source' => $source,
+                    ], (int) $request->input('client_id', $workOrder->client_id));
+                } catch (\Illuminate\Validation\ValidationException $e) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => collect($e->errors())->flatten()->first(),
+                        'errors' => $e->errors(),
+                    ], 422);
+                }
+                $signature = fn (array $plan) => collect($plan)->map(fn ($l) => [
+                    (int) ($l['product_material_id'] ?? 0),
+                    (int) ($l['product_size_id'] ?? 0),
+                    (int) ($l['client_id'] ?? 0),
+                    (int) ($l['quantity'] ?? 0),
+                ])->sortBy(fn ($l) => implode(':', $l))->values()->all();
+                if ($signature($materialUpdate) === $signature($existingPlan)) {
+                    $materialUpdate = null;
+                } else {
+                    $touchesStock = true;
+                }
+            }
+        }
+
         if ($touchesStock && $request->input('status') !== 'cancelled') {
             if ($workOrder->stock_consumed_legacy) {
                 return response()->json([
@@ -1286,7 +1374,7 @@ class WorkOrderController extends Controller
                 ], 422);
             }
             try {
-                $plan = $this->workOrderStockService->buildPlan(
+                $plan = $materialUpdate ?? $this->workOrderStockService->buildPlan(
                     array_merge($workOrder->toArray(), $request->all()),
                     (int) ($request->input('client_id') ?? $workOrder->client_id)
                 );

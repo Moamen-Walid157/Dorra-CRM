@@ -1,6 +1,13 @@
 import type { InventoryStand, InventoryStandCell } from "@/lib/types/inventory-stands"
 import type { ProductionStepOrderEntry } from "@/lib/production-steps-order"
 import { invalidateQzSigningCache } from "@/lib/qz-tray-print"
+import {
+  confirmInsufficientStock,
+  isWorkOrderEndpoint,
+  shortagesFromResponse,
+  withStockOverride,
+  type StockShortage,
+} from "@/lib/stock-confirmation"
 
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || '/backend/api'
 
@@ -33,6 +40,7 @@ interface ApiResponse<T> {
   available?: number
   required?: number
   error_code?: string
+  shortages?: StockShortage[]
   can_override_balance?: boolean
   collection_due?: {
     id: number
@@ -50,6 +58,26 @@ class ApiClient {
   }
 
   private async request<T>(
+    endpoint: string,
+    options: RequestInit = {}
+  ): Promise<ApiResponse<T>> {
+    const result = await this.sendRequest<T>(endpoint, options)
+    const shortages = result.shortages
+    if (!result.success && result.error_code === 'insufficient_stock' && shortages
+        && isWorkOrderEndpoint(endpoint)) {
+      const retryEndpoint = withStockOverride(endpoint, shortages)
+      const flag = retryEndpoint.slice(endpoint.length + 1)
+      if (!endpoint.includes(flag)) {
+        if (await confirmInsufficientStock(shortages)) {
+          return this.sendRequest<T>(retryEndpoint, options)
+        }
+        return { ...result, message: 'لم يتم إتمام العملية بسبب نقص المخزون.' }
+      }
+    }
+    return result
+  }
+
+  private async sendRequest<T>(
     endpoint: string,
     options: RequestInit = {}
   ): Promise<ApiResponse<T>> {
@@ -100,6 +128,7 @@ class ApiClient {
           available: typeof errorData.available === 'number' ? errorData.available : undefined,
           required: typeof errorData.required === 'number' ? errorData.required : undefined,
           error_code: typeof errorData.error_code === 'string' ? errorData.error_code : undefined,
+          shortages: shortagesFromResponse(errorData) ?? undefined,
           can_override_balance: Boolean(errorData.can_override_balance),
         }
       }
@@ -147,6 +176,22 @@ class ApiClient {
     formData: FormData,
     onProgress?: (percent: number) => void
   ): Promise<ApiResponse<T>> {
+    const result = await this.sendFormData<T>(endpoint, formData, onProgress)
+    if (!result.success && result.error_code === 'insufficient_stock' && result.shortages
+        && isWorkOrderEndpoint(endpoint)) {
+      if (await confirmInsufficientStock(result.shortages)) {
+        return this.sendFormData<T>(withStockOverride(endpoint), formData, onProgress)
+      }
+      return { ...result, message: 'لم يتم إتمام العملية بسبب نقص المخزون.' }
+    }
+    return result
+  }
+
+  private async sendFormData<T>(
+    endpoint: string,
+    formData: FormData,
+    onProgress?: (percent: number) => void
+  ): Promise<ApiResponse<T>> {
     const url = resolveFormUploadUrl(this.baseURL, endpoint)
     const headers: Record<string, string> = {
       'Accept': 'application/json',
@@ -171,6 +216,8 @@ class ApiClient {
           item: typeof parsed?.item === 'string' ? parsed.item : undefined,
           available: typeof parsed?.available === 'number' ? parsed.available : undefined,
           required: typeof parsed?.required === 'number' ? parsed.required : undefined,
+          error_code: typeof parsed?.error_code === 'string' ? parsed.error_code : undefined,
+          shortages: shortagesFromResponse(parsed) ?? undefined,
         }
       }
       if (!parsed) {
@@ -236,6 +283,8 @@ class ApiClient {
           item: typeof errorData.item === 'string' ? errorData.item : undefined,
           available: typeof errorData.available === 'number' ? errorData.available : undefined,
           required: typeof errorData.required === 'number' ? errorData.required : undefined,
+          error_code: typeof errorData.error_code === 'string' ? errorData.error_code : undefined,
+          shortages: shortagesFromResponse(errorData) ?? undefined,
         }
       }
       const data = await response.json()
@@ -906,6 +955,7 @@ export interface InventoryDeductionPayload {
 
 export interface CreateWorkOrderData {
   client_id: number
+  allow_insufficient_stock?: boolean
   local_pdf_token?: string
   delivery_date?: string | null
   delivery_after_minutes?: number | null
@@ -1021,7 +1071,14 @@ export const workOrderApi = {
     id: number,
     data?: { allow_balance_override?: boolean; override_note?: string }
   ): Promise<ApiResponse<WorkOrder>> => {
-    return apiClient.post<WorkOrder>(`/work-orders/${id}/pending-approve`, data ?? {})
+    const res = await apiClient.post<WorkOrder>(`/work-orders/${id}/pending-approve`, data ?? {})
+    if (res.success && /لا توجد خانات متاحة/.test(res.message || '')) {
+      const started = await apiClient.post<WorkOrder>(`/work-orders/${id}/start`, {})
+      if (started.success && started.data) {
+        return { ...res, data: started.data, message: 'تم اعتماد أمر الشغل وبدء التنفيذ' }
+      }
+    }
+    return res
   },
 
   get: async (id: number): Promise<ApiResponse<WorkOrder>> => {
@@ -1030,6 +1087,10 @@ export const workOrderApi = {
 
   create: async (data: CreateWorkOrderData): Promise<ApiResponse<WorkOrder>> => {
     return apiClient.post<WorkOrder>('/work-orders', data)
+  },
+
+  checkStock: async (data: CreateWorkOrderData): Promise<ApiResponse<{ shortages: StockShortage[] }>> => {
+    return apiClient.post<{ shortages: StockShortage[] }>('/work-orders/stock-check', data)
   },
 
   /** Create work order with optional PDF file (multipart). PDF is stored in Laravel storage under client name folder. */
@@ -1085,7 +1146,15 @@ export const workOrderApi = {
   completeExecutionStep: async (
     workOrderId: number,
     stepId: string,
-    waste?: { farkh_type: string; product_size_id: number; quantity: number; reason: string }[]
+    waste?: {
+      farkh_type: string
+      product_size_id: number
+      quantity: number
+      reason: string
+      stock_type?: string
+      product_material_id?: number
+      client_id?: number
+    }[]
   ): Promise<ApiResponse<WorkOrder>> => {
     return apiClient.patch<WorkOrder>(`/work-orders/${workOrderId}/steps/${stepId}/complete`, waste ? { waste } : {})
   },
@@ -1096,7 +1165,14 @@ export const workOrderApi = {
 
   /** Manual execution for school client work orders (pending → confirmed). */
   manualExecute: async (workOrderId: number): Promise<ApiResponse<{ data: WorkOrder; message: string }>> => {
-    return apiClient.post<{ data: WorkOrder; message: string }>(`/work-orders/${workOrderId}/execute`, {})
+    const res = await apiClient.post<{ data: WorkOrder; message: string }>(`/work-orders/${workOrderId}/execute`, {})
+    if (res.success && /لا توجد خانات متاحة/.test(res.message || '')) {
+      const started = await apiClient.post<WorkOrder>(`/work-orders/${workOrderId}/start`, {})
+      if (started.success && started.data) {
+        return { ...res, data: started.data as unknown as { data: WorkOrder; message: string }, message: 'تم تأكيد أمر الشغل وبدء التنفيذ' }
+      }
+    }
+    return res
   },
 
   getItems: (workOrderId: number): Promise<ApiResponse<WorkOrderItem[]>> =>
@@ -3261,6 +3337,7 @@ export const storeContentsApi = {
 
 export interface StockMovementRow {
   id: number
+  label?: string | null
   stock_type: string
   stock_id: number
   type: string
