@@ -5,6 +5,8 @@
  * - 43c              → copies quantity = 43
  * - 40.30            → size (skipped — employee chooses)
  * - 80g              → weight grams = 80
+ * - 2s / 1s          → double-sided / single-sided printing
+ * - 3L               → number of printing colors = 3
  * - koshi            → material alias → كوشيه (matched against catalog + weight)
  * - zeroimms bedaya  → skipped junk after the material keyword
  *
@@ -15,11 +17,16 @@ export type PdfFilenameMaterialCandidate = {
   id: number | string
   name: string
   weight_grams?: number | null
+  colors?: Record<string, boolean> | null
+  double_face?: boolean | null
 }
 
 export type ParsedWorkOrderPdfFilename = {
   quantity: number | null
   weightGrams: number | null
+  faces: "1" | "2" | null
+  colors: string | null
+  printWarnings: string[]
   /** Raw material keyword from the filename (e.g. "koshi") */
   materialToken: string | null
   /** Canonical display label when a known alias was found (e.g. "كوشيه") */
@@ -198,7 +205,36 @@ function buildFilenameHintBits(parsed: ParsedWorkOrderPdfFilename): string[] {
   } else if (parsed.materialToken) {
     bits.push(`خامة؟ ${parsed.materialToken}`)
   }
+  if (parsed.faces != null) bits.push(parsed.faces === "2" ? "وجهين" : "وجه واحد")
+  if (parsed.colors != null) bits.push(parsed.colors === "1" ? "لون واحد" : `${parsed.colors} لون`)
+  bits.push(...parsed.printWarnings)
   return bits
+}
+
+/** Apply filename print settings while respecting the selected material's options. */
+export function filenamePrintSettingsForMaterial(
+  parsed: ParsedWorkOrderPdfFilename,
+  material?: PdfFilenameMaterialCandidate | null
+): { faces: "1" | "2" | null; colors: string | null; hint: string | null } {
+  let faces = parsed.faces
+  let colors = parsed.colors
+  const warnings = [...parsed.printWarnings]
+  if (material) {
+    if (faces === "2" && !material.double_face) {
+      faces = "1"
+      warnings.push("الخامة لا تدعم الطباعة على وجهين، تم اختيار وجه واحد")
+    }
+    const allowed = material.colors
+    if (colors != null && allowed && typeof allowed === "object" && Object.keys(allowed).length > 0 && !allowed[colors]) {
+      warnings.push(`${colors} لون غير متاح لهذه الخامة، اختر عدد الألوان`)
+      colors = Object.keys(allowed).find((key) => allowed[key]) ?? ""
+    }
+  }
+  return {
+    faces,
+    colors,
+    hint: formatWorkOrderPdfFilenameHint({ ...parsed, faces, colors: colors === "" ? null : colors, printWarnings: warnings }),
+  }
 }
 
 /** Human-readable hint line for UI banners. */
@@ -220,6 +256,9 @@ export function parseWorkOrderPdfFilename(
 
   let quantity: number | null = null
   let weightGrams: number | null = null
+  let faces: "1" | "2" | null = null
+  let colors: string | null = null
+  const printWarnings: string[] = []
   const skippedSizeTokens: string[] = []
   let materialToken: string | null = null
   let materialAliases: string[] = []
@@ -239,6 +278,26 @@ export function parseWorkOrderPdfFilename(
     const weight = isWeightToken(token)
     if (weight != null) {
       if (weightGrams == null) weightGrams = weight
+      continue
+    }
+
+    const printToken = token
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+      .match(/^(\d+)(s|l|ل)$/u)
+    if (printToken) {
+      const n = parseInt(printToken[1], 10)
+      if (printToken[2] === "s") {
+        if (n === 1 || n === 2) {
+          if (faces == null) faces = n === 2 ? "2" : "1"
+        } else {
+          printWarnings.push(`${raw}: عدد الأوجه يجب أن يكون 1 أو 2`)
+        }
+      } else if (n >= 1 && n <= 7) {
+        if (colors == null) colors = String(n)
+      } else {
+        printWarnings.push(`${raw}: عدد الألوان يجب أن يكون من 1 إلى 7`)
+      }
       continue
     }
 
@@ -271,12 +330,16 @@ export function parseWorkOrderPdfFilename(
   return {
     quantity,
     weightGrams,
+    faces,
+    colors,
+    printWarnings,
     materialToken,
     materialLabel,
     materialAliases,
     materialId: matched ? String(matched.id) : null,
     materialName: matched?.name ?? null,
-    hasHints: quantity != null || weightGrams != null || matched != null || materialLabel != null,
+    hasHints: quantity != null || weightGrams != null || matched != null || materialLabel != null
+      || faces != null || colors != null || printWarnings.length > 0,
     skippedSizeTokens,
   }
 }

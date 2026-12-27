@@ -28,7 +28,7 @@ import {
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import {
-  formatWorkOrderPdfFilenameHint,
+  filenamePrintSettingsForMaterial,
   parseWorkOrderPdfFilename,
 } from "@/lib/parse-work-order-pdf-filename"
 import { useWorkOrderFormOptions } from "@/hooks/use-work-order-form-options"
@@ -657,10 +657,15 @@ export function WorkOrderView2({
         const hint = parseWorkOrderPdfFilename(entry.file.name, catalog)
         if (!hint.materialId) return entry
         changed = true
+        const print = filenamePrintSettingsForMaterial(hint, catalog.find((m) => String(m.id) === hint.materialId))
+        const faces = hint.faces != null && entry.faces === hint.faces ? (print.faces ?? entry.faces) : entry.faces
+        const colors = hint.colors != null && entry.colors === hint.colors ? (print.colors ?? entry.colors) : entry.colors
         return {
           ...entry,
           materialId: hint.materialId,
-          filenameHint: formatWorkOrderPdfFilenameHint(hint) ?? entry.filenameHint,
+          faces,
+          colors,
+          filenameHint: print.hint ?? entry.filenameHint,
         }
       })
       return changed ? next : prev
@@ -1011,8 +1016,30 @@ export function WorkOrderView2({
         if (patch.materialId != null && patch.materialId !== entry.materialId) {
           const colors = colorOptionsFor(patch.materialId)
           const faces = faceOptionsFor(patch.materialId)
-          next.colors = colors[0]?.value ?? "1"
+          const filenameHint = entry.fromFilename
+            ? parseWorkOrderPdfFilename(entry.file.name, productMaterialsFull ?? [])
+            : null
+          const previousPrint = filenameHint
+            ? filenamePrintSettingsForMaterial(filenameHint, materialById.get(entry.materialId))
+            : null
+          const nextPrint = filenameHint
+            ? filenamePrintSettingsForMaterial(filenameHint, materialById.get(patch.materialId))
+            : null
+          let desiredColors = entry.colors
+          if (filenameHint?.colors && previousPrint && filenameHint.colors !== previousPrint.colors
+              && entry.colors === previousPrint.colors) {
+            desiredColors = filenameHint.colors
+          }
+          next.colors =
+            filenameHint?.colors != null && colors.some((c) => c.value === desiredColors)
+              ? desiredColors
+              : (colors[0]?.value ?? "1")
+          if (filenameHint?.faces === "2" && previousPrint?.faces === "1" && entry.faces === "1"
+              && nextPrint?.faces === "2") {
+            next.faces = "2"
+          }
           if (!faces.some((f) => f.value === next.faces)) next.faces = "1"
+          if (nextPrint) next.filenameHint = nextPrint.hint ?? entry.filenameHint
           next.sizeId = ""
         }
         if (patch.slovanEnabled === false) {
@@ -1276,6 +1303,7 @@ export function WorkOrderView2({
     const catalog = productMaterialsFull ?? []
     const stubs: View2FileEntry[] = pdfs.map((file) => {
       const hint = parseWorkOrderPdfFilename(file.name, catalog)
+      const print = filenamePrintSettingsForMaterial(hint, catalog.find((m) => String(m.id) === hint.materialId))
       // Size tokens (e.g. 40.30) and trailing junk after koshi are skipped.
       return {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
@@ -1283,11 +1311,11 @@ export function WorkOrderView2({
         fileSize: file.size,
         pages: null,
         quantity: hint.quantity ?? 1,
-        faces: "1" as PdfFaces,
+        faces: (print.faces ?? "1") as PdfFaces,
         thumbUrl: null,
         materialId: hint.materialId ?? "0",
         sizeId: "",
-        colors: "1",
+        colors: print.colors ?? "1",
         slovanEnabled: false,
         slovanValue: "0",
         slovanFaces: "1" as PdfFaces,
@@ -1297,7 +1325,7 @@ export function WorkOrderView2({
         packagingCoverTypeId: "0",
         packagingSizeId: "",
         fromFilename: hint.hasHints,
-        filenameHint: formatWorkOrderPdfFilenameHint(hint),
+        filenameHint: print.hint,
       }
     })
     setEntries((prev) => [...prev, ...stubs])
@@ -1343,6 +1371,7 @@ export function WorkOrderView2({
     const catalog = productMaterialsFull ?? []
     const stubs: View2FileEntry[] = files.map((staged) => {
       const hint = parseWorkOrderPdfFilename(staged.name, catalog)
+      const print = filenamePrintSettingsForMaterial(hint, catalog.find((m) => String(m.id) === hint.materialId))
       return {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
         file: new File([], staged.name, { type: "application/pdf" }),
@@ -1350,11 +1379,11 @@ export function WorkOrderView2({
         stagingToken: staged.token,
         pages: null,
         quantity: hint.quantity ?? 1,
-        faces: "1" as PdfFaces,
+        faces: (print.faces ?? "1") as PdfFaces,
         thumbUrl: null,
         materialId: hint.materialId ?? "0",
         sizeId: "",
-        colors: "1",
+        colors: print.colors ?? "1",
         slovanEnabled: false,
         slovanValue: "0",
         slovanFaces: "1" as PdfFaces,
@@ -1364,7 +1393,7 @@ export function WorkOrderView2({
         packagingCoverTypeId: "0",
         packagingSizeId: "",
         fromFilename: hint.hasHints,
-        filenameHint: formatWorkOrderPdfFilenameHint(hint),
+        filenameHint: print.hint,
       }
     })
     setEntries((prev) => [...prev, ...stubs])
@@ -1759,7 +1788,8 @@ export function WorkOrderView2({
               <p className="text-xs text-muted-foreground">
                 من اسم الملف يُقترح تلقائياً: الكمية (<span className="font-mono" dir="ltr">43c</span>) والوزن (
                 <span className="font-mono" dir="ltr">130g</span>) والخامة (<span className="font-mono" dir="ltr">koshi</span>
-                ). المقاس مثل <span className="font-mono" dir="ltr">40.30</span> يُتخطى — راجع كل الحقول قبل الإضافة.
+                ) وعدد الأوجه (<span className="font-mono" dir="ltr">1s</span> وجه واحد، <span className="font-mono" dir="ltr">2s</span> وجهين)
+                وعدد الألوان (<span className="font-mono" dir="ltr">3L</span> = 3 ألوان). المقاس مثل <span className="font-mono" dir="ltr">40.30</span> يُتخطى — راجع كل الحقول قبل الإضافة.
               </p>
 
               <div

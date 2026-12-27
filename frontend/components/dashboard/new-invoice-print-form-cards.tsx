@@ -2470,7 +2470,15 @@ function NewInvoicePrintFormInner({
         file,
         pages: null,
         quantity: hint.quantity ?? defaultQty,
-        faces: (printFaces === "2" && duplexAllowed ? "2" : "1") as PdfFaces,
+        faces: (hint.faces != null
+          ? (hint.faces === "2"
+              ? ((printMaterialId && printMaterialId !== "0"
+                  ? duplexAllowed
+                  : !hint.materialId || Boolean(catalog.find((m) => String(m.id) === hint.materialId)?.double_face))
+                  ? "2"
+                  : "1")
+              : "1")
+          : (printFaces === "2" && duplexAllowed ? "2" : "1")) as PdfFaces,
         fromFilename: hint.hasHints,
         filenameHint: formatWorkOrderPdfFilenameHint(hint),
       }
@@ -2483,6 +2491,15 @@ function NewInvoicePrintFormInner({
     if (firstQty && (!copyCount || copyCount === "1")) {
       setCopyCount(String(firstQty))
     }
+    const filenameColors = sized
+      .map((file) => parseWorkOrderPdfFilename(file.name, catalog).colors)
+      .find((colors) => colors != null)
+    if (filenameColors) setPrintColors(filenameColors)
+    const filenameFaces = sized
+      .map((file) => parseWorkOrderPdfFilename(file.name, catalog).faces)
+      .find((faces) => faces != null)
+    if (filenameFaces) setPrintFaces(filenameFaces)
+
     setPdfEntries((prev) => [...prev, ...pending])
 
     const counted = await Promise.all(
@@ -3253,9 +3270,12 @@ function NewInvoicePrintFormInner({
                 <p className="text-xs text-muted-foreground">
                   ملفات PDF فقط. يمكن اختيار أكثر من ملف أو مجلد كامل. أسماء مثل{" "}
                   <span className="font-mono text-[11px]" dir="ltr">
-                    43c 40.30 130g koshi.pdf
+                    43c 40.30 130g 2s 3L koshi.pdf
                   </span>{" "}
-                  تُعبّئ الكمية / الوزن / الخامة تلقائياً (المقاس يُتخطى — راجع الحقول).
+                  تُعبّئ الكمية / الوزن / الخامة / عدد الأوجه / عدد الألوان تلقائياً.{" "}
+                  <span className="font-mono" dir="ltr">2s</span> = وجهين،{" "}
+                  <span className="font-mono" dir="ltr">1s</span> = وجه واحد،{" "}
+                  <span className="font-mono" dir="ltr">3L</span> = 3 ألوان (المقاس يُتخطى — راجع الحقول).
                 </p>
                 {pdfSizeError && (
                   <p className="text-xs text-red-600 flex items-center gap-1">
