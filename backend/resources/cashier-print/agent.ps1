@@ -241,8 +241,14 @@ function Send-ToPrinter([string]$Ip, [int]$Port, [byte[]]$Payload) {
   }
 }
 
-function Send-Heartbeat {
-  $response = Invoke-AgentApi 'POST' '/cashier-print/agent/heartbeat' @{ hostname = $env:COMPUTERNAME }
+Add-Type -AssemblyName System.Net.Http
+$script:HeartbeatClient = New-Object System.Net.Http.HttpClient
+$script:HeartbeatClient.Timeout = [TimeSpan]::FromSeconds(15)
+$script:HeartbeatTask = $null
+$script:HeartbeatResponse = $null
+$script:HeartbeatReading = $false
+
+function Complete-HeartbeatResponse($response) {
   $printers = @($response.data.printers)
   Save-Printers $printers
   $script:ExpectedAgentHash = [string]$response.data.agent_sha256
@@ -263,6 +269,42 @@ function Send-Heartbeat {
       Write-AgentLog ("Probe report failed: " + $_.Exception.Message)
     }
   }
+}
+
+# Keep server and printer checks from delaying the file picker.
+function Update-Heartbeat {
+  if (-not $script:HeartbeatTask) { return }
+  if (-not $script:HeartbeatTask.IsCompleted) { return }
+  try {
+    if (-not $script:HeartbeatReading) {
+      $script:HeartbeatResponse = $script:HeartbeatTask.GetAwaiter().GetResult()
+      [void]$script:HeartbeatResponse.EnsureSuccessStatusCode()
+      $script:HeartbeatTask = $script:HeartbeatResponse.Content.ReadAsStringAsync()
+      $script:HeartbeatReading = $true
+      return
+    }
+    $json = $script:HeartbeatTask.GetAwaiter().GetResult()
+    $response = $json | ConvertFrom-Json
+    Complete-HeartbeatResponse $response
+  } catch {
+    Write-AgentLog ("Heartbeat failed: " + $_.Exception.Message)
+  }
+  if ($script:HeartbeatResponse) { $script:HeartbeatResponse.Dispose() }
+  $script:HeartbeatResponse = $null
+  $script:HeartbeatTask = $null
+  $script:HeartbeatReading = $false
+}
+
+function Send-Heartbeat {
+  Update-Heartbeat
+  if ($script:HeartbeatTask) { return }
+  $json = @{ hostname = $env:COMPUTERNAME } | ConvertTo-Json -Compress
+  $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, ($api.TrimEnd('/') + '/cashier-print/agent/heartbeat'))
+  $request.Headers.TryAddWithoutValidation('Authorization', "Bearer $token") | Out-Null
+  $request.Headers.TryAddWithoutValidation('Accept', 'application/json') | Out-Null
+  $request.Content = New-Object System.Net.Http.StringContent($json, [System.Text.Encoding]::UTF8, 'application/json')
+  $script:HeartbeatReading = $false
+  $script:HeartbeatTask = $script:HeartbeatClient.SendAsync($request)
 }
 
 function Write-Cors($Response, $Request) {
@@ -303,14 +345,46 @@ function Test-PdfHeader([string]$Path) {
   }
 }
 
-function Select-LocalPdfs([bool]$Folder) {
-  # PowerShell cannot open a WinForms dialog from a background thread inside this process.
-  $picker = Join-Path $env:TEMP 'dorra-pick-pdf.ps1'
+$script:PickerWorker = $null
+$script:PickerScript = Join-Path $env:TEMP 'dorra-pick-pdf-worker.ps1'
+
+function Stop-PickerWorker {
+  if ($script:PickerWorker) {
+    try {
+      if (-not $script:PickerWorker.HasExited) { $script:PickerWorker.Kill() }
+    } catch {}
+    try { $script:PickerWorker.Dispose() } catch {}
+    $script:PickerWorker = $null
+  }
+}
+
+function Start-PickerWorker {
+  if ($script:PickerWorker) {
+    try { if (-not $script:PickerWorker.HasExited) { return } } catch {}
+    Stop-PickerWorker
+  }
+  if (-not (Test-Path -LiteralPath $script:PickerScript) -or -not $script:PickerScriptWritten) {
+    Write-PickerScript
+  }
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = 'powershell.exe'
+  $psi.Arguments = '-NoProfile -STA -ExecutionPolicy Bypass -File "' + $script:PickerScript + '"'
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $script:PickerWorker = [System.Diagnostics.Process]::Start($psi)
+}
+
+function Write-PickerScript {
   @'
 Add-Type -AssemblyName System.Windows.Forms
 [System.Windows.Forms.Application]::EnableVisualStyles()
-$mode = $args[0]
-$outFile = $args[1]
+$reader = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), (New-Object System.Text.UTF8Encoding($false)))
+$command = $reader.ReadLine()
+if (-not $command) { exit 0 }
+$parts = $command.Split([char]'|', 2)
+$mode = $parts[0]
+$outFile = $parts[1]
 $paths = @()
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
@@ -340,20 +414,38 @@ if ($mode -eq 'folder') {
 $owner.Close()
 $owner.Dispose()
 $paths | Set-Content -LiteralPath $outFile -Encoding UTF8
-'@ | Set-Content -LiteralPath $picker -Encoding UTF8
+'@ | Set-Content -LiteralPath $script:PickerScript -Encoding UTF8
+  $script:PickerScriptWritten = $true
+}
 
+function Select-LocalPdfs([bool]$Folder) {
   $outFile = Join-Path $env:TEMP ('dorra-pick-' + [guid]::NewGuid().ToString('N') + '.txt')
   $mode = if ($Folder) { 'folder' } else { 'files' }
-  # Hidden windows keep the file dialog off the interactive desktop.
-  $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File', $picker, $mode, $outFile) -Wait -PassThru
-  if ($null -eq $proc -or $proc.ExitCode -ne 0) { throw 'تعذر فتح نافذة اختيار الملفات' }
-  if (-not (Test-Path -LiteralPath $outFile)) { return @() }
-  $paths = @(Get-Content -LiteralPath $outFile -Encoding UTF8 | Where-Object { $_ })
-  Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
-  return $paths
+  try {
+    Start-PickerWorker
+    $proc = $script:PickerWorker
+    $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($mode + '|' + $outFile + "`n")
+    $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $proc.StandardInput.BaseStream.Flush()
+    $proc.StandardInput.Close()
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) { throw 'تعذر فتح نافذة اختيار الملفات' }
+    if (-not (Test-Path -LiteralPath $outFile)) { return @() }
+    $paths = @(Get-Content -LiteralPath $outFile -Encoding UTF8 | Where-Object { $_ })
+    return $paths
+  } finally {
+    Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+    Stop-PickerWorker
+    try { Start-PickerWorker } catch { Write-AgentLog ('Picker preparation failed: ' + $_.Exception.Message) }
+  }
 }
 
 function Copy-PdfsToInbox([string[]]$Paths) {
+  $deadline = (Get-Date).AddSeconds(15)
+  while (-not $script:InboxDir -and $script:HeartbeatTask -and (Get-Date) -lt $deadline) {
+    Update-Heartbeat
+    if (-not $script:InboxDir) { Start-Sleep -Milliseconds 100 }
+  }
   if (-not $script:InboxDir) {
     throw 'مجلد تجهيز الملفات غير جاهز — انتظر اتصال وكيل الطباعة بالسيرفر'
   }
@@ -387,6 +479,7 @@ $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add('http://127.0.0.1:17891/')
 $listener.Start()
 Write-AgentLog 'Agent started'
+try { Start-PickerWorker } catch { Write-AgentLog ('Picker preparation failed: ' + $_.Exception.Message) }
 $lastHeartbeat = [datetime]::MinValue
 
 try {
@@ -402,6 +495,7 @@ try {
 
     $pending = $listener.BeginGetContext($null, $null)
     while (-not $pending.AsyncWaitHandle.WaitOne(400)) {
+      try { Update-Heartbeat } catch { Write-AgentLog ("Heartbeat failed: " + $_.Exception.Message) }
       if (((Get-Date) - $lastHeartbeat).TotalSeconds -ge 3) {
         try { Send-Heartbeat } catch { Write-AgentLog ("Heartbeat failed: " + $_.Exception.Message) }
         $lastHeartbeat = Get-Date
@@ -473,6 +567,7 @@ try {
     }
   }
 } finally {
+  Stop-PickerWorker
   if ($listener.IsListening) { $listener.Stop() }
   $mutex.ReleaseMutex()
   $mutex.Dispose()

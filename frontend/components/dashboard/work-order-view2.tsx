@@ -32,7 +32,7 @@ import {
   parseWorkOrderPdfFilename,
 } from "@/lib/parse-work-order-pdf-filename"
 import { useWorkOrderFormOptions } from "@/hooks/use-work-order-form-options"
-import { pickLocalPdfs, stagedPdfHeaders, stagedPdfUrl, type StagedPdfFile } from "@/lib/local-pdf-agent"
+import { pickLocalPdfs, shouldUseBrowserPdfPicker, stagedPdfHeaders, stagedPdfUrl, watchLocalPdfAgent, type StagedPdfFile } from "@/lib/local-pdf-agent"
 import {
   NewInvoicePrintForm,
   type NewInvoicePrintFormExternalCatalog,
@@ -1422,11 +1422,22 @@ export function WorkOrderView2({
     )
   }
 
+  useEffect(() => watchLocalPdfAgent(), [])
+
   const choosePdfFiles = async (folder: boolean) => {
     setUploadZoneError(null)
     try {
+      if (shouldUseBrowserPdfPicker()) {
+        if (folder) folderInputRef.current?.click()
+        else fileInputRef.current?.click()
+        return
+      }
       const picked = await pickLocalPdfs(folder)
       if (picked === "fallback") {
+        if (navigator.userActivation && !navigator.userActivation.isActive) {
+          setUploadZoneError("اضغط على زر الرفع مرة أخرى لاختيار الملفات")
+          return
+        }
         if (folder) folderInputRef.current?.click()
         else fileInputRef.current?.click()
         return
