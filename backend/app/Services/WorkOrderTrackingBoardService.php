@@ -44,7 +44,7 @@ class WorkOrderTrackingBoardService
             ->groupBy('work_order_id');
 
         return $orders->map(function (WorkOrder $order) use ($itemsByOrder) {
-            $items = ($itemsByOrder->get($order->id) ?? collect())
+            $items = WorkOrderItem::withoutDuplicateSectionRows($itemsByOrder->get($order->id) ?? collect())
                 ->filter(fn (WorkOrderItem $item) => ! $this->isHeader($item))
                 ->values();
             $units = $this->mergeDuplicateStages($items);
@@ -79,10 +79,14 @@ class WorkOrderTrackingBoardService
         $itemsByOrder = $this->loadBoardItems($orders);
 
         $synced = false;
+        $inventory = app(WorkOrderInventoryService::class);
         foreach ($orders as $order) {
             $items = $itemsByOrder->get($order->id) ?? collect();
             if ($this->needsIdentitySync($items)) {
                 $this->identity->syncWorkOrder($order);
+                $synced = true;
+            }
+            if ($inventory->dropDuplicateManualSectionItems($order) > 0) {
                 $synced = true;
             }
         }
@@ -94,7 +98,7 @@ class WorkOrderTrackingBoardService
         $productNames = $this->productNames($itemsByOrder->flatten(1));
 
         return $orders->map(function (WorkOrder $order) use ($itemsByOrder, $productNames) {
-            $items = ($itemsByOrder->get($order->id) ?? collect())
+            $items = WorkOrderItem::withoutDuplicateSectionRows($itemsByOrder->get($order->id) ?? collect())
                 ->filter(fn (WorkOrderItem $item) => ! $this->isHeader($item))
                 ->values();
 
@@ -584,7 +588,11 @@ class WorkOrderTrackingBoardService
                 return false;
             }
 
-            return blank($item->stage_label);
+            if (blank($item->stage_label)) {
+                return true;
+            }
+
+            return WorkOrderInventoryService::extractManualFileName((string) $item->stage_label) !== null;
         });
     }
 

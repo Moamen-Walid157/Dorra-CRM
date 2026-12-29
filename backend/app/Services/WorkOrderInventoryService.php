@@ -146,18 +146,14 @@ class WorkOrderInventoryService
 
     public static function itemStageKey(WorkOrderItem $item): string
     {
-        $stage = trim((string) ($item->stage_label ?? ''));
-        if ($stage === '') {
-            $stage = trim((string) ($item->item_name ?? ''));
-        }
-
-        return mb_strtolower($stage, 'UTF-8');
+        return self::manualSectionStageKey($item);
     }
 
     public static function manualSectionStageKey(WorkOrderItem $item): string
     {
         $stage = trim((string) ($item->stage_label ?? ''));
-        if ($stage !== '') {
+        // لو المرحلة اتسجلت غلط باسم الملف، نرجع لاسم القسم من اسم البند.
+        if ($stage !== '' && self::extractManualFileName($stage) === null) {
             return mb_strtolower($stage, 'UTF-8');
         }
 
@@ -169,7 +165,7 @@ class WorkOrderInventoryService
             }
         }
 
-        return mb_strtolower($name, 'UTF-8');
+        return mb_strtolower($name !== '' ? $name : $stage, 'UTF-8');
     }
 
     /**

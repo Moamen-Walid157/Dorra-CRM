@@ -2456,7 +2456,10 @@ class WorkOrderController extends Controller
             $payload['part_label'] = $isAssembly
                 ? 'التجميع'
                 : ($fileName ?? ($partLabel !== '' ? $partLabel : null));
-            $payload['stage_label'] = $pt !== '' ? $pt : ($st !== '' ? $st : null);
+            // مرحلة الملف هي اسم القسم (الطباعة)، واسم الملف مكانه part_label.
+            $payload['stage_label'] = $fileName !== null
+                ? ($st !== '' ? $st : null)
+                : ($pt !== '' ? $pt : ($st !== '' ? $st : null));
             $payload['pipeline_stage'] = $pipelineStage;
             $payload['is_assembly'] = $isAssembly;
             $payload['is_section_header'] = false;
