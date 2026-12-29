@@ -16,12 +16,20 @@ class WorkOrderItem extends Model
         'cell_id',
         'started_at', 'completed_at',
         'barcode_start', 'barcode_done', 'unlocked_by_item_id',
+        'product_id', 'product_line', 'part_index', 'part_label', 'stage_label',
+        'pipeline_stage', 'is_assembly', 'is_section_header',
     ];
     protected $casts = [
         'process_steps' => 'array',
         'quantity'      => 'integer',
         'sort_order'    => 'integer',
         'is_collector'  => 'boolean',
+        'product_id'    => 'integer',
+        'product_line'  => 'integer',
+        'part_index'    => 'integer',
+        'pipeline_stage' => 'integer',
+        'is_assembly'   => 'boolean',
+        'is_section_header' => 'boolean',
         'started_at'    => 'datetime',
         'completed_at'  => 'datetime',
     ];
@@ -102,6 +110,36 @@ class WorkOrderItem extends Model
         }
 
         return (bool) ($item->is_collector ?? false);
+    }
+
+    /**
+     * صف القسم المكرر لا يظهر للمشغّل إذا كان لنفس المرحلة صف باسم الملف.
+     * كل ملف يفضل ظاهر لوحده على شاشة الماكينة.
+     *
+     * @param  \Illuminate\Support\Collection<int, self>  $items
+     * @return \Illuminate\Support\Collection<int, self>
+     */
+    public static function withoutDuplicateSectionRows($items)
+    {
+        $fileStages = [];
+        foreach ($items as $item) {
+            if (! str_contains((string) $item->item_name, '—')) {
+                continue;
+            }
+            if (\App\Services\WorkOrderInventoryService::manualFileNameFromItem($item) === null) {
+                continue;
+            }
+            $fileStages[$item->work_order_id.'|'.\App\Services\WorkOrderInventoryService::itemStageKey($item)] = true;
+        }
+
+        return $items->filter(function (self $item) use ($fileStages) {
+            if (str_contains((string) $item->item_name, '—')) {
+                return true;
+            }
+            $key = $item->work_order_id.'|'.\App\Services\WorkOrderInventoryService::itemStageKey($item);
+
+            return ! isset($fileStages[$key]);
+        })->values();
     }
 
     public function scopeForMachineScreen(Builder $query, Machine $machine): Builder

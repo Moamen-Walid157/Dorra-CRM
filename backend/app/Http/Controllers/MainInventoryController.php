@@ -3,7 +3,9 @@ namespace App\Http\Controllers;
 
 use App\Models\Client;
 use App\Models\MainInventorySlot;
+use App\Models\WorkOrder;
 use App\Models\WorkOrderItem;
+use App\Services\WorkOrderExecutionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 
@@ -92,6 +94,23 @@ class MainInventoryController extends Controller
 
         if (! $slot->is_reserved) {
             return response()->json(['success' => false, 'message' => 'هذه الخانة فارغة بالفعل'], 422);
+        }
+
+        if ($slot->work_order_id) {
+            $workOrder = WorkOrder::find($slot->work_order_id);
+            if (! $workOrder) {
+                return response()->json(['success' => false, 'message' => 'أمر الشغل غير موجود'], 422);
+            }
+
+            try {
+                app(WorkOrderExecutionService::class)->confirmDeliveryHandoff($workOrder);
+            } catch (\RuntimeException $e) {
+                return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+            }
+
+            app(\App\Services\WorkOrderTelegramNotifier::class)->notifyDelivered($workOrder->fresh());
+
+            return response()->json(['success' => true, 'message' => 'تم التسليم']);
         }
 
         DB::transaction(function () use ($slot) {

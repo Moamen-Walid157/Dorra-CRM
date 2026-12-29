@@ -5024,6 +5024,8 @@ export const workOrderItemApi = {
     apiClient.get<WorkOrderItem[]>(`/work-orders/${workOrderId}/items/by-machine/${machineId}`),
   completeStep: (itemId: number, stepId: string): Promise<ApiResponse<WorkOrderItem>> =>
     apiClient.patch<WorkOrderItem>(`/work-order-items/${itemId}/steps/${stepId}/complete`, {}),
+  manualAdvance: (itemId: number, machineCode?: string | null): Promise<ApiResponse<{ message?: string; item_status?: string }>> =>
+    apiClient.post<{ message?: string; item_status?: string }>(`/work-order-items/${itemId}/manual-advance`, machineCode ? { machine_code: machineCode } : {}),
 }
 
 export const mainInventoryApi = {

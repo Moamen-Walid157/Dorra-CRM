@@ -46,6 +46,7 @@ class WorkOrderItemController extends Controller
             ->with(['machine:id,name,code,color', 'machineSlot:id,slot_label', 'printerGroup:id,name'])
             ->orderBy('sort_order')
             ->get();
+        $items = WorkOrderItem::withoutDuplicateSectionRows($items);
 
         return response()->json(['success' => true, 'data' => $items]);
     }

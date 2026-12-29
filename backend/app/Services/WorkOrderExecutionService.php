@@ -288,18 +288,15 @@ class WorkOrderExecutionService
         $nextIndex = $targetIndex + 1;
         if (isset($stepsProgress[$nextIndex])) {
             $stepsProgress[$nextIndex]['status'] = 'available';
-            $workOrder->execution_status = 'in_progress';
-        } else {
-            $workOrder->execution_status = 'completed';
-            if (in_array($workOrder->status, ['confirmed', 'in_production'], true)) {
-                $workOrder->status = 'completed';
-            }
         }
+        $workOrder->execution_status = 'in_progress';
 
         $workOrder->steps_progress = $stepsProgress;
         $workOrder->save();
 
         $this->syncWorkOrderItemsWithLegacySectionStep((int) $workOrder->id, $stepId);
+        $this->ensureExecutionCompletedAndNotifyReadyForPickup((int) $workOrder->id);
+        $workOrder->refresh();
 
         if (($workOrder->execution_status ?? '') === 'completed') {
             $completedId = (int) $workOrder->id;
@@ -331,12 +328,29 @@ class WorkOrderExecutionService
             return;
         }
 
-        $ps = $item->process_steps ?? [];
-        if (isset($ps[0])) {
-            $ps[0]['status']       = 'completed';
-            $ps[0]['completed_at'] = now()->toISOString();
-            $ps[0]['completed_by'] = auth()->user()->name ?? null;
-            $item->update([
+        $stageItems = collect([$item]);
+        $lane = WorkOrderInventoryService::manualFileLaneKey($item);
+        if ($lane !== null) {
+            $stage = WorkOrderInventoryService::itemStageKey($item);
+            $stageItems = WorkOrderItem::where('work_order_id', $workOrderId)
+                ->orderBy('sort_order')
+                ->orderBy('id')
+                ->get()
+                ->filter(function (WorkOrderItem $candidate) use ($lane, $stage) {
+                    return WorkOrderInventoryService::manualFileLaneKey($candidate) === $lane
+                        && WorkOrderInventoryService::itemStageKey($candidate) === $stage;
+                })
+                ->values();
+        }
+
+        foreach ($stageItems as $stageItem) {
+            $ps = $stageItem->process_steps ?? [];
+            if (isset($ps[0])) {
+                $ps[0]['status']       = 'completed';
+                $ps[0]['completed_at'] = now()->toISOString();
+                $ps[0]['completed_by'] = auth()->user()->name ?? null;
+            }
+            $stageItem->update([
                 'process_steps' => $ps,
                 'item_status'     => 'completed',
                 'completed_at'    => now(),
@@ -345,7 +359,7 @@ class WorkOrderExecutionService
 
         /** @var WorkOrderInventoryService $inv */
         $inv = app(WorkOrderInventoryService::class);
-        $unlocked = $inv->tryUnlockNextSlotAfterItemCompleted($item->fresh());
+        $unlocked = $inv->tryUnlockNextSlotAfterItemCompleted($stageItems->last()->fresh());
 
         foreach ($unlocked as $row) {
             $nextId = (int) ($row['id'] ?? 0);
@@ -459,11 +473,23 @@ class WorkOrderExecutionService
 
             // حساب أدنى sort_order لكل مسار (lane) على حدة حتى تبدأ كل المنتجات فوراً.
             $laneMinOrders = [];
+            $firstFileStage = [];
             foreach ($items as $item) {
                 if (WorkOrderInventoryService::isAssemblyPartItem($item)) {
                     continue;
                 }
                 if (WorkOrderInventoryService::isQualityControlPartItem($item)) {
+                    continue;
+                }
+                $fileLane = WorkOrderInventoryService::manualFileLaneKey($item);
+                if ($fileLane !== null) {
+                    $so = (int) $item->sort_order;
+                    if (! isset($firstFileStage[$fileLane]) || $so < $firstFileStage[$fileLane]['sort']) {
+                        $firstFileStage[$fileLane] = [
+                            'sort' => $so,
+                            'stage' => WorkOrderInventoryService::itemStageKey($item),
+                        ];
+                    }
                     continue;
                 }
                 $lk = WorkOrderInventoryService::itemProductionLaneKey($item);
@@ -489,6 +515,9 @@ class WorkOrderExecutionService
                 if (WorkOrderItem::isCollectorItem($item)) {
                     continue;
                 }
+                if (WorkOrderInventoryService::manualFileLaneKey($item) !== null) {
+                    continue; // ملف يدوي: مساره مستقل عن الخط التسلسلي العام
+                }
                 if (WorkOrderInventoryService::itemProductionProductPrefix($item) !== null) {
                     continue; // بند ذو منتج كامل — يتبع منطق المسارات
                 }
@@ -506,9 +535,14 @@ class WorkOrderExecutionService
                 if ($isAsm) {
                     $item->item_status = 'waiting';
                 } else {
+                    $fileLane = WorkOrderInventoryService::manualFileLaneKey($item);
                     $prefix = WorkOrderInventoryService::itemProductionProductPrefix($item);
                     $so     = (int) $item->sort_order;
-                    if ($prefix === null) {
+                    if ($fileLane !== null) {
+                        $item->item_status = (($firstFileStage[$fileLane]['stage'] ?? null) === WorkOrderInventoryService::itemStageKey($item))
+                            ? 'pending'
+                            : 'waiting';
+                    } elseif ($prefix === null) {
                         // بند بسيط: يُفتح فقط إذا كان الأول في الخط التسلسلي العام
                         $item->item_status = ($firstSimpleSortOrder !== null && $so === $firstSimpleSortOrder)
                             ? 'pending'
@@ -527,6 +561,71 @@ class WorkOrderExecutionService
 
         if (Schema::hasColumns('work_orders', ['execution_barcode_start', 'execution_barcode_done'])) {
             WorkOrderItemBarcodeService::assignExecutionBarcodes($workOrder->fresh());
+        }
+    }
+
+    /**
+     * يصحّح انتظار/جاهزية مسارات الملفات المفتوحة من غير ما يلمس بند جاري أو مكتمل.
+     */
+    public function resequenceManualFileLanes(WorkOrder $workOrder): void
+    {
+        if (($workOrder->execution_status ?? '') !== 'in_progress') {
+            return;
+        }
+
+        $items = WorkOrderItem::where('work_order_id', $workOrder->id)
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+
+        $lanes = [];
+        foreach ($items as $item) {
+            $lane = WorkOrderInventoryService::manualFileLaneKey($item);
+            if ($lane === null) {
+                continue;
+            }
+            $lanes[$lane][] = $item;
+        }
+
+        foreach ($lanes as $laneItems) {
+            $stages = [];
+            foreach ($laneItems as $item) {
+                $stage = WorkOrderInventoryService::itemStageKey($item);
+                $stages[$stage][] = $item;
+            }
+
+            uasort($stages, function (array $a, array $b) {
+                $ao = min(array_map(fn (WorkOrderItem $item) => (int) $item->sort_order, $a));
+                $bo = min(array_map(fn (WorkOrderItem $item) => (int) $item->sort_order, $b));
+
+                return $ao <=> $bo;
+            });
+
+            $currentStageOpen = false;
+            foreach ($stages as $stageItems) {
+                $stageDone = true;
+                foreach ($stageItems as $item) {
+                    if ($item->item_status !== 'completed') {
+                        $stageDone = false;
+                        break;
+                    }
+                }
+                if ($stageDone) {
+                    continue;
+                }
+
+                foreach ($stageItems as $item) {
+                    if (in_array($item->item_status, ['completed', 'in_progress'], true)) {
+                        continue;
+                    }
+                    $next = $currentStageOpen ? 'waiting' : 'pending';
+                    if ($item->item_status !== $next) {
+                        $item->item_status = $next;
+                        $item->save();
+                    }
+                }
+                $currentStageOpen = true;
+            }
         }
     }
 
@@ -655,6 +754,98 @@ class WorkOrderExecutionService
         }
     }
 
+    /**
+     * تسجيل تسليم مخزن التسليم: إكمال المجمّع، تحرير الرف والخانات، وتعليم الأمر مسلَّماً.
+     */
+    public function confirmDeliveryHandoff(WorkOrder $workOrder): void
+    {
+        $incomplete = WorkOrderItem::where('work_order_id', $workOrder->id)
+            ->where('item_status', '!=', 'completed')
+            ->get()
+            ->first(static fn (WorkOrderItem $item) =>
+                ! WorkOrderInventoryService::isQualityControlPartItem($item)
+                && ! WorkOrderItem::isCollectorItem($item)
+            );
+
+        if ($incomplete) {
+            throw new \RuntimeException('لم يكتمل تنفيذ أمر الشغل بعد على الماكينات — أكمل جميع مراحل الإنتاج أولاً ثم أكّد التسليم.');
+        }
+
+        DB::transaction(function () use ($workOrder) {
+            $wo = WorkOrder::lockForUpdate()->find($workOrder->id);
+            if (! $wo) {
+                throw new \RuntimeException('أمر الشغل غير موجود');
+            }
+            if ($wo->delivery_handoff_scanned_at) {
+                throw new \RuntimeException('تم تسجيل التسليم مسبقاً');
+            }
+
+            app(WorkOrderInventoryService::class)->completeQualityControlItemsForWorkOrder((int) $wo->id);
+
+            if (Schema::hasColumn('work_order_items', 'is_collector')) {
+                WorkOrderItem::where('work_order_id', $wo->id)
+                    ->where('is_collector', true)
+                    ->whereIn('item_status', ['waiting', 'pending', 'in_progress'])
+                    ->update([
+                        'item_status' => 'completed',
+                        'completed_at' => now(),
+                    ]);
+            }
+
+            $wo->delivery_handoff_scanned_at = now();
+
+            if ($wo->main_stand_cell_id && Schema::hasTable('inventory_stand_cells')) {
+                $cell = \App\Models\InventoryStandCell::lockForUpdate()->find($wo->main_stand_cell_id);
+                if ($cell) {
+                    $cell->release();
+                }
+            }
+            $wo->main_stand_cell_id = null;
+            $wo->execution_status = 'completed';
+            if (in_array($wo->status, ['confirmed', 'in_production', 'completed'], true)) {
+                $wo->status = 'completed';
+            }
+            $wo->save();
+
+            app(WorkOrderInventoryService::class)->releaseMachineAndMainSlotsForDelivery((int) $wo->id);
+
+            $handoffWoId = (int) $wo->id;
+            DB::afterCommit(function () use ($handoffWoId): void {
+                $this->queueDeliveryThankYouMail(WorkOrder::with('client')->find($handoffWoId));
+            });
+        });
+    }
+
+    private function queueDeliveryThankYouMail(?WorkOrder $workOrder): void
+    {
+        if (! config('services.work_order_thank_you.enabled', true)) {
+            return;
+        }
+        if (! $workOrder || $workOrder->delivery_handoff_scanned_at === null) {
+            return;
+        }
+
+        $client = $workOrder->client;
+        if (! $client?->email || trim((string) $client->email) === '') {
+            return;
+        }
+
+        $addr = trim((string) $client->email);
+        if (! filter_var($addr, FILTER_VALIDATE_EMAIL)) {
+            return;
+        }
+
+        try {
+            Mail::to($addr)->queue(new \App\Mail\WorkOrderThankYouMail($workOrder));
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Work order delivery thank-you email failed', [
+                'work_order_id' => $workOrder->id,
+                'client_id' => $client->id,
+                'message' => $e->getMessage(),
+            ]);
+        }
+    }
+
     public function ensureCollectorItem(WorkOrder $workOrder): void
     {
         if (! Schema::hasColumn('work_order_items', 'is_collector')) {
@@ -699,6 +890,15 @@ class WorkOrderExecutionService
         ]);
 
         WorkOrderItemBarcodeService::generateTokens($collector);
+
+        try {
+            app(WorkOrderItemIdentityService::class)->syncWorkOrder($workOrder);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Collector identity sync failed', [
+                'work_order_id' => $workOrder->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     private function mergeCollectorStepIntoProgress(WorkOrder $wo, bool $completed, WorkOrderItem $collectorItem): void

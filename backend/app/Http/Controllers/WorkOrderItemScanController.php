@@ -2,21 +2,18 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\InventoryStandCell;
 use App\Models\Machine;
 use App\Models\MachineInventorySlot;
 use App\Models\WorkOrder;
 use App\Models\WorkOrderItem;
 use App\Services\WorkOrderInventoryService;
 use App\Services\WorkOrderTelegramNotifier;
-use App\Mail\WorkOrderThankYouMail;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 
 /**
  * Public (no-auth) endpoints for scanning work order item barcodes.
@@ -64,6 +61,55 @@ class WorkOrderItemScanController extends Controller
             ], 404);
         }
 
+        return $this->startResolvedItem($request, $item);
+    }
+
+    /**
+     * POST /api/work-order-items/{item}/manual-advance
+     * نفس أثر مسح PR ثم PD، من غير باركود: المعلق يبدأ، والجاري يكتمل.
+     */
+    public function manualAdvance(Request $request, WorkOrderItem $item): JsonResponse
+    {
+        $item->loadMissing(['workOrder:id,invoice_number,sections', 'machine:id,name,code', 'unlocksItems.machine:id,name']);
+
+        if (WorkOrderItem::isCollectorItem($item)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'التسليم يتأكد من مخزن التسليم، ومش من زر التقدم اليدوي.',
+            ], 422);
+        }
+
+        $machineCode = trim((string) $request->input('machine_code', ''));
+        if ($machineCode === '') {
+            $machineCode = trim((string) ($item->machine?->code ?? ''));
+        }
+        if ($machineCode !== '') {
+            $request->query->set('machine_code', $machineCode);
+        }
+
+        if ($item->item_status === 'pending') {
+            return $this->startResolvedItem($request, $item);
+        }
+
+        if ($item->item_status === 'in_progress') {
+            return $this->completeResolvedItem($request, $item);
+        }
+
+        $msg = match ($item->item_status) {
+            'waiting' => 'هذا العنصر في الانتظار — يجب اكتمال المرحلة السابقة أولاً',
+            'completed' => 'هذا العنصر مكتمل بالفعل',
+            default => 'لا يمكن تقديم هذا العنصر في حالته الحالية: '.$item->item_status,
+        };
+
+        return response()->json([
+            'success' => false,
+            'message' => $msg,
+            'item_status' => $item->item_status,
+        ], 422);
+    }
+
+    private function startResolvedItem(Request $request, WorkOrderItem $item): JsonResponse
+    {
         if ($err = $this->assertMachineMatchesRequest($item, $request->query('machine_code'))) {
             return $err;
         }
@@ -103,6 +149,7 @@ class WorkOrderItemScanController extends Controller
         return response()->json(array_merge([
             'success' => true,
             'message' => 'تم بدء التنفيذ',
+            'item_status' => 'in_progress',
         ], $this->scanStartStepPayload($item)));
     }
 
@@ -120,12 +167,14 @@ class WorkOrderItemScanController extends Controller
         }
 
         // جلب كل البنود غير المكتملة المرتبطة بهذه الماكينة.
-        $allOnMachine = WorkOrderItem::where('work_order_id', $workOrder->id)
-            ->where('item_status', '!=', 'completed')
-            ->orderBy('sort_order')
-            ->orderBy('id')
-            ->get()
-            ->filter(fn (WorkOrderItem $it) => $this->workOrderItemMatchesMachineScreen($it, $machine));
+        $allOnMachine = WorkOrderItem::withoutDuplicateSectionRows(
+            WorkOrderItem::where('work_order_id', $workOrder->id)
+                ->where('item_status', '!=', 'completed')
+                ->orderBy('sort_order')
+                ->orderBy('id')
+                ->get()
+                ->filter(fn (WorkOrderItem $it) => $this->workOrderItemMatchesMachineScreen($it, $machine))
+        );
 
         if ($allOnMachine->isEmpty()) {
             // تحقق إن كانت هناك بنود مكتملة على هذه الماكينة (انتهى عملها)
@@ -163,7 +212,10 @@ class WorkOrderItemScanController extends Controller
         if ($pendingOnMachine->isNotEmpty()) {
             // يُختار البند الوحيد التالي: أقل sort_order ثم أقل id (بند واحد فقط لكل مسح).
             /** @var WorkOrderItem $next */
-            $next = $pendingOnMachine->sortBy('sort_order')->sortBy('id')->first();
+            $next = $pendingOnMachine->sortBy([
+                ['sort_order', 'asc'],
+                ['id', 'asc'],
+            ])->first();
 
             $this->transactionBeginPendingItemsOnMachine(collect([$next]));
 
@@ -219,26 +271,16 @@ class WorkOrderItemScanController extends Controller
         $first = $pendingItems->first();
 
         DB::transaction(function () use ($pendingItems, $first) {
-            $completedItemIds = WorkOrderItem::where('work_order_id', $first->work_order_id)
-                ->where('item_status', 'completed')
-                ->whereNotNull('machine_id')
-                ->pluck('id');
-
-            if ($completedItemIds->isNotEmpty()) {
-                MachineInventorySlot::whereIn('work_order_item_id', $completedItemIds)
-                    ->update([
-                        'is_reserved'        => false,
-                        'work_order_id'      => null,
-                        'work_order_item_id' => null,
-                        'work_order_number'  => null,
-                        'reserved_at'        => null,
-                        'released_at'        => now(),
-                    ]);
+            $workOrder = WorkOrder::find($first->work_order_id);
+            if ($workOrder) {
+                app(WorkOrderInventoryService::class)->syncActiveMachineSlots($workOrder);
             }
 
-            if ($first->machine_id) {
-                $this->releaseCompletedMachineSlotsForMachine((int) $first->machine_id);
-            }
+            $pendingItems = $pendingItems
+                ->flatMap(fn (WorkOrderItem $item) => WorkOrderInventoryService::sameManualStageItems($item))
+                ->unique('id')
+                ->filter(fn (WorkOrderItem $item) => $item->item_status === 'pending')
+                ->values();
 
             foreach ($pendingItems as $item) {
                 $item->item_status = 'in_progress';
@@ -580,6 +622,11 @@ class WorkOrderItemScanController extends Controller
             ], 404);
         }
 
+        return $this->completeResolvedItem($request, $item);
+    }
+
+    private function completeResolvedItem(Request $request, WorkOrderItem $item): JsonResponse
+    {
         if ($err = $this->assertMachineMatchesRequest($item, $request->query('machine_code'))) {
             return $err;
         }
@@ -603,7 +650,16 @@ class WorkOrderItemScanController extends Controller
 
         try {
             DB::transaction(function () use ($item, &$unlockedItems, &$deliveryHandoff) {
-                app(WorkOrderInventoryService::class)->markWorkOrderItemFullyCompleted($item);
+                $inventory = app(WorkOrderInventoryService::class);
+                $inventory->markWorkOrderItemFullyCompleted($item);
+                foreach (WorkOrderInventoryService::sameManualStageItems($item) as $sibling) {
+                    if ((int) $sibling->id === (int) $item->id) {
+                        continue;
+                    }
+                    if (in_array($sibling->item_status, ['pending', 'in_progress'], true)) {
+                        $inventory->markWorkOrderItemFullyCompleted($sibling);
+                    }
+                }
 
                 foreach ($item->unlocksItems as $nextItem) {
                     if ($nextItem->item_status === 'waiting') {
@@ -689,22 +745,26 @@ class WorkOrderItemScanController extends Controller
 
         // البحث عن مرحلة جارية، وإن لم توجد تُغلق المرحلة المعلقة التالية على هذه الماكينة.
         // المسح يتم بعد انتهاء الشغل فقط، بدون باركود استلام.
-        $item = WorkOrderItem::where('work_order_id', $workOrder->id)
-            ->where('item_status', 'in_progress')
-            ->orderBy('sort_order')
-            ->orderBy('id')
-            ->with(['workOrder:id,invoice_number', 'unlocksItems.machine:id,name'])
-            ->get()
-            ->first(fn (WorkOrderItem $it) => $this->workOrderItemMatchesMachineScreen($it, $machine));
-
-        if (! $item) {
-            $item = WorkOrderItem::where('work_order_id', $workOrder->id)
-                ->where('item_status', 'pending')
+        $item = WorkOrderItem::withoutDuplicateSectionRows(
+            WorkOrderItem::where('work_order_id', $workOrder->id)
+                ->where('item_status', 'in_progress')
                 ->orderBy('sort_order')
                 ->orderBy('id')
                 ->with(['workOrder:id,invoice_number', 'unlocksItems.machine:id,name'])
                 ->get()
-                ->first(fn (WorkOrderItem $it) => $this->workOrderItemMatchesMachineScreen($it, $machine));
+                ->filter(fn (WorkOrderItem $it) => $this->workOrderItemMatchesMachineScreen($it, $machine))
+        )->first();
+
+        if (! $item) {
+            $item = WorkOrderItem::withoutDuplicateSectionRows(
+                WorkOrderItem::where('work_order_id', $workOrder->id)
+                    ->where('item_status', 'pending')
+                    ->orderBy('sort_order')
+                    ->orderBy('id')
+                    ->with(['workOrder:id,invoice_number', 'unlocksItems.machine:id,name'])
+                    ->get()
+                    ->filter(fn (WorkOrderItem $it) => $this->workOrderItemMatchesMachineScreen($it, $machine))
+            )->first();
         }
 
         if (! $item) {
@@ -732,7 +792,16 @@ class WorkOrderItemScanController extends Controller
 
         try {
             DB::transaction(function () use ($item, &$unlockedItems, &$deliveryHandoff) {
-                app(WorkOrderInventoryService::class)->markWorkOrderItemFullyCompleted($item);
+                $inventory = app(WorkOrderInventoryService::class);
+                $inventory->markWorkOrderItemFullyCompleted($item);
+                foreach (WorkOrderInventoryService::sameManualStageItems($item) as $sibling) {
+                    if ((int) $sibling->id === (int) $item->id) {
+                        continue;
+                    }
+                    if (in_array($sibling->item_status, ['pending', 'in_progress'], true)) {
+                        $inventory->markWorkOrderItemFullyCompleted($sibling);
+                    }
+                }
 
                 foreach ($item->unlocksItems as $nextItem) {
                     if ($nextItem->item_status === 'waiting') {
@@ -830,32 +899,8 @@ class WorkOrderItemScanController extends Controller
             ], 422);
         }
 
-        $incompleteNonQc = WorkOrderItem::where('work_order_id', $workOrder->id)
-            ->where('item_status', '!=', 'completed')
-            ->get()
-            ->first(static fn (WorkOrderItem $i) =>
-                ! WorkOrderInventoryService::isQualityControlPartItem($i)
-                && ! WorkOrderItem::isCollectorItem($i)
-            );
-
-        if ($incompleteNonQc) {
-            return response()->json([
-                'success' => false,
-                'message' => 'لم يكتمل تنفيذ أمر الشغل بعد على الماكينات — أكمل جميع مراحل الإنتاج أولاً ثم امسح باركود الإتمام هنا (مرحلة رقابة الجودة تُكتمل عند التسليم).',
-            ], 422);
-        }
-
         try {
-            DB::transaction(function () use ($workOrder) {
-                $wo = WorkOrder::lockForUpdate()->find($workOrder->id);
-                if (! $wo) {
-                    throw new \RuntimeException('أمر الشغل غير موجود');
-                }
-                if ($wo->delivery_handoff_scanned_at) {
-                    throw new \RuntimeException('تم تسجيل التسليم مسبقاً');
-                }
-                $this->runDeliveryHandoffRelease($wo);
-            });
+            app(\App\Services\WorkOrderExecutionService::class)->confirmDeliveryHandoff($workOrder);
         } catch (\RuntimeException $e) {
             return response()->json([
                 'success' => false,
@@ -902,40 +947,6 @@ class WorkOrderItemScanController extends Controller
     }
 
     /**
-     * Shared release logic: stand cell + machine/main inventory slots.
-     */
-    private function runDeliveryHandoffRelease(WorkOrder $wo): void
-    {
-        app(WorkOrderInventoryService::class)->completeQualityControlItemsForWorkOrder((int) $wo->id);
-
-        // Mark the collector item as completed when the delivery is confirmed.
-        if (Schema::hasColumn('work_order_items', 'is_collector')) {
-            WorkOrderItem::where('work_order_id', $wo->id)
-                ->where('is_collector', true)
-                ->whereIn('item_status', ['waiting', 'pending', 'in_progress'])
-                ->update(['item_status' => 'completed']);
-        }
-
-        $wo->delivery_handoff_scanned_at = now();
-
-        if ($wo->main_stand_cell_id && Schema::hasTable('inventory_stand_cells')) {
-            $cell = InventoryStandCell::lockForUpdate()->find($wo->main_stand_cell_id);
-            if ($cell) {
-                $cell->release();
-            }
-        }
-        $wo->main_stand_cell_id = null;
-        $wo->save();
-
-        app(WorkOrderInventoryService::class)->releaseMachineAndMainSlotsForDelivery((int) $wo->id);
-
-        $handoffWoId = (int) $wo->id;
-        DB::afterCommit(function () use ($handoffWoId): void {
-            $this->queueWorkOrderDeliveryThankYouMail(WorkOrder::with('client')->find($handoffWoId));
-        });
-    }
-
-    /**
      * POST /api/public/work-orders/delivery-handoff/{token}
      * Legacy DH- barcode (still accepted if printed in the past).
      */
@@ -958,12 +969,14 @@ class WorkOrderItemScanController extends Controller
             ], 422);
         }
 
-        DB::transaction(function () use ($wo) {
-            $locked = WorkOrder::lockForUpdate()->find($wo->id);
-            if ($locked && ! $locked->delivery_handoff_scanned_at) {
-                $this->runDeliveryHandoffRelease($locked);
-            }
-        });
+        try {
+            app(\App\Services\WorkOrderExecutionService::class)->confirmDeliveryHandoff($wo);
+        } catch (\RuntimeException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
 
         $fresh = WorkOrder::find($wo->id);
         if ($fresh?->delivery_handoff_scanned_at) {
@@ -1094,40 +1107,5 @@ class WorkOrderItemScanController extends Controller
                 'reserved_at' => null,
                 'released_at' => now(),
             ]);
-    }
-
-    /**
-     * After delivery warehouse confirms DH / PD-final scan (runs after committing the handoff tx).
-     */
-    private function queueWorkOrderDeliveryThankYouMail(?WorkOrder $workOrder): void
-    {
-        if (! config('services.work_order_thank_you.enabled', true)) {
-            return;
-        }
-
-        if (! $workOrder || $workOrder->delivery_handoff_scanned_at === null) {
-            return;
-        }
-
-        $workOrder->loadMissing('client');
-        $client = $workOrder->client;
-        if (! $client?->email || trim((string) $client->email) === '') {
-            return;
-        }
-
-        $addr = trim((string) $client->email);
-        if (! filter_var($addr, FILTER_VALIDATE_EMAIL)) {
-            return;
-        }
-
-        try {
-            Mail::to($addr)->queue(new WorkOrderThankYouMail($workOrder));
-        } catch (\Throwable $e) {
-            Log::warning('Work order delivery thank-you email failed', [
-                'work_order_id' => $workOrder->id,
-                'client_id' => $client->id,
-                'message' => $e->getMessage(),
-            ]);
-        }
     }
 }

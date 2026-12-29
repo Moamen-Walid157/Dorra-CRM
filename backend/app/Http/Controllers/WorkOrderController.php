@@ -936,13 +936,11 @@ class WorkOrderController extends Controller
                     'message' => 'الملف غير موجود على الخادم',
                 ], 404);
             }
-            $content = Storage::disk('local')->get($path);
             $filename = basename($path);
             $safeName = str_replace(['"', "\r", "\n"], ['%22', '', ''], $filename);
-            return response($content, 200, [
+            return response()->file(Storage::disk('local')->path($path), [
                 'Content-Type' => 'application/pdf',
                 'Content-Disposition' => 'inline; filename="' . $safeName . '"',
-                'Content-Length' => (string) strlen($content),
             ]);
         } catch (\Throwable $e) {
             return response()->json([
@@ -1094,12 +1092,20 @@ class WorkOrderController extends Controller
                 return;
             }
 
+            $this->workOrderInventoryService->dropDuplicateManualSectionItems($locked);
+            $this->workOrderInventoryService->renameDoubledManualStageItems($locked);
+            $this->workOrderInventoryService->collapseDuplicateManualFileItems($locked);
+            $this->workOrderInventoryService->assignMachinesForPrinterGroupItems($locked);
+        });
+
+        $workOrder = $this->workOrderExecutionService->initializeWorkOrderSteps($workOrder->id);
+
+        DB::transaction(function () use ($workOrder) {
+            $locked = WorkOrder::lockForUpdate()->findOrFail($workOrder->id);
             $this->workOrderInventoryService->reservePhysicalSlotsForWorkOrder($locked);
             (new ProductSlotReservationService())->syncReservationMapFromItems($locked->fresh());
             $this->reserveInventoryStandCellsIfNeeded($locked);
         });
-
-        $workOrder = $this->workOrderExecutionService->initializeWorkOrderSteps($workOrder->id);
         \App\Support\DetachedArtisan::run('started-mail', (int) $workOrder->id);
 
         return $workOrder->fresh() ?? $workOrder;
@@ -1128,6 +1134,17 @@ class WorkOrderController extends Controller
         if ($wo->main_stand_cell_id) {
             return;
         }
+
+        InventoryStandCell::query()
+            ->whereNull('work_order_id')
+            ->where('status', '!=', 'free')
+            ->update([
+                'status' => 'free',
+                'reserved_for' => null,
+                'work_order_item_ref' => null,
+                'client_name' => null,
+                'reserved_at' => null,
+            ]);
 
         $mainStand = InventoryStand::query()->main()->lockForUpdate()->first();
         if (! $mainStand) {
@@ -2212,9 +2229,22 @@ class WorkOrderController extends Controller
         }
 
         try {
-            WorkOrderItemBarcodeService::backfillMissingItemBarcodes($workOrder->fresh());
+            $fresh = $workOrder->fresh() ?? $workOrder;
+            $this->workOrderInventoryService->dropDuplicateManualSectionItems($fresh);
+            $this->workOrderInventoryService->renameDoubledManualStageItems($fresh);
+            $this->workOrderInventoryService->collapseDuplicateManualFileItems($fresh);
+            WorkOrderItemBarcodeService::backfillMissingItemBarcodes($fresh->fresh());
         } catch (\Throwable $e) {
             Log::warning('syncProductionStagesFromSections barcode backfill failed', [
+                'work_order_id' => $workOrder->id,
+                'error'         => $e->getMessage(),
+            ]);
+        }
+
+        try {
+            app(\App\Services\WorkOrderItemIdentityService::class)->syncWorkOrder($workOrder->fresh());
+        } catch (\Throwable $e) {
+            Log::warning('syncProductionStagesFromSections identity sync failed', [
                 'work_order_id' => $workOrder->id,
                 'error'         => $e->getMessage(),
             ]);
@@ -2323,11 +2353,16 @@ class WorkOrderController extends Controller
         $stepLabel = trim((string) ($part['label'] ?? ''));
         $st = trim((string) $sectionTitle);
         $pt = trim((string) $stepLabel);
-        $displayName = ($pt !== '' && $pt !== $st)
-            ? $st.($st !== '' ? ' — ' : '').$pt
-            : ($st !== '' ? $st : $pt);
+        $displayName = \App\Services\WorkOrderInventoryService::manualFileDisplayName($st, $pt);
         $descriptionLines = $part['descriptionLines'] ?? [];
         $quantity = (int) ($part['quantity'] ?? 1);
+
+        $existing = WorkOrderItem::where('work_order_id', $workOrder->id)
+            ->where('item_name', $displayName)
+            ->exists();
+        if ($existing) {
+            return;
+        }
 
         $machineId = null;
         $printerGroupId = null;
@@ -2379,7 +2414,7 @@ class WorkOrderController extends Controller
             ],
         ];
 
-        WorkOrderItem::create([
+        $payload = [
             'work_order_id'      => $workOrder->id,
             'machine_id'         => $machineId,
             'printer_group_id'   => $printerGroupId,
@@ -2390,7 +2425,44 @@ class WorkOrderController extends Controller
             'sort_order'         => $sortOrder,
             'machine_slot_id'    => null,
             'machine_slot_label' => null,
-        ]);
+        ];
+
+        if (\App\Services\WorkOrderItemIdentityService::columnsReady()) {
+            $productId = null;
+            $partIndex = null;
+            $pipelineStage = null;
+            $isAssembly = false;
+            foreach ($descriptionLines as $line) {
+                $label = trim((string) ($line['label'] ?? ''));
+                $value = trim((string) ($line['value'] ?? ''));
+                if ($label === 'product_id' && ctype_digit($value)) {
+                    $productId = (int) $value;
+                } elseif ($label === 'part_index' && ctype_digit($value)) {
+                    $partIndex = (int) $value;
+                } elseif ($label === 'pipeline_stage' && ctype_digit($value)) {
+                    $pipelineStage = (int) $value;
+                } elseif ($label === 'is_assembly' && ($value === '1' || strcasecmp($value, 'true') === 0)) {
+                    $isAssembly = true;
+                }
+            }
+
+            $titleSegments = preg_split('/\s*[—–-]\s*/u', $st) ?: [];
+            $partLabel = count($titleSegments) >= 2 ? trim((string) end($titleSegments)) : $st;
+
+            $payload['product_id'] = $productId;
+            $payload['part_index'] = $isAssembly ? null : $partIndex;
+            $fileName = \App\Services\WorkOrderInventoryService::extractManualFileName($pt)
+                ?? \App\Services\WorkOrderInventoryService::extractManualFileName($partLabel);
+            $payload['part_label'] = $isAssembly
+                ? 'التجميع'
+                : ($fileName ?? ($partLabel !== '' ? $partLabel : null));
+            $payload['stage_label'] = $pt !== '' ? $pt : ($st !== '' ? $st : null);
+            $payload['pipeline_stage'] = $pipelineStage;
+            $payload['is_assembly'] = $isAssembly;
+            $payload['is_section_header'] = false;
+        }
+
+        WorkOrderItem::create($payload);
     }
 
     /**
@@ -2404,6 +2476,15 @@ class WorkOrderController extends Controller
         $printerGroups = PrinterGroup::all(['id', 'name'])->toArray();
 
         $created = $this->workOrderInventoryService->registerProductionItems($workOrder, $printerGroups);
+
+        try {
+            app(\App\Services\WorkOrderItemIdentityService::class)->syncWorkOrder($workOrder->fresh());
+        } catch (\Throwable $e) {
+            Log::warning('registerProduction identity sync failed', [
+                'work_order_id' => $workOrder->id,
+                'error'         => $e->getMessage(),
+            ]);
+        }
 
         if ($created === 0) {
             return response()->json([

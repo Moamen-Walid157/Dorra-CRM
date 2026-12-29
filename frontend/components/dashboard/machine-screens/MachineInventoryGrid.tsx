@@ -128,6 +128,11 @@ export default function MachineInventoryGrid({ slots, onSlotClick }: MachineInve
                       {slot.invoice_number.replace('WO-', '')}
                     </span>
                   )}
+                  {slot.item_name && (
+                    <span style={{ fontSize: '8px', fontWeight: 400, opacity: 0.85, lineHeight: 1.2 }}>
+                      {slot.item_name}
+                    </span>
+                  )}
                 </div>
               )
             })}

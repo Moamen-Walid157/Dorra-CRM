@@ -142,8 +142,10 @@ function mergeRowWithSse(row: MachineRow, update: MachineSseUpdate): MachineRow 
           ...cur,
           is_free: false,
           item_id: incoming.work_order_item_id ?? cur.item_id,
+          item_name: incoming.item_name ?? cur.item_name,
           item_status: (incoming.item_status as MachineSlot['item_status']) ?? cur.item_status,
           work_order_id: incoming.work_order_id ?? cur.work_order_id,
+          invoice_number: incoming.invoice_number ?? cur.invoice_number,
         }
       }
     }
@@ -876,6 +878,15 @@ export default function OperationsMonitoringView() {
               item={detailItem}
               open={detailOpen && !!detailItem}
               machineStepType={detailMachineStepType}
+              onAdvanced={async () => {
+                await fetchAll(true)
+                setDetailItem((current) => {
+                  if (!current) return current
+                  if (current.item_status === 'pending') return { ...current, item_status: 'in_progress' }
+                  if (current.item_status === 'in_progress') return { ...current, item_status: 'completed' }
+                  return current
+                })
+              }}
               onClose={() => {
                 setDetailOpen(false)
                 setDetailMachineStepType(null)

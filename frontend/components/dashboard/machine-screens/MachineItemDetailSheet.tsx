@@ -1,7 +1,8 @@
 'use client'
 
-import React from 'react'
+import React, { useState } from 'react'
 import type { MachineQueueItem } from '@/lib/api'
+import { workOrderItemApi } from '@/lib/api'
 import { hideWorkOrderDescriptionLine } from '@/lib/work-order-description-filters'
 import { cn } from '@/lib/utils'
 import { Loader2, X, ScanLine, CheckCircle2 } from 'lucide-react'
@@ -210,6 +211,15 @@ export interface MachineItemDetailPanelProps {
    * false = floating panel card.
    */
   embedded?: boolean
+  /** Board circle label. When set, replaces the machine-queue status wording. */
+  statusLabel?: string | null
+  statusClassName?: string | null
+  /** Circle number on the tracking board. */
+  stageNumber?: number | null
+  /** Machine screen code, sent with the manual advance request when known. */
+  machineCode?: string | null
+  /** Called after a successful manual advance so the parent can refresh. */
+  onAdvanced?: () => void | Promise<void>
 }
 
 export default function MachineItemDetailPanel({
@@ -218,8 +228,36 @@ export default function MachineItemDetailPanel({
   onClose,
   embedded = true,
   detailRefreshing = false,
+  statusLabel = null,
+  statusClassName = null,
+  stageNumber = null,
+  machineCode = null,
+  onAdvanced,
 }: MachineItemDetailPanelProps) {
+  const [advancing, setAdvancing] = useState(false)
+  const [advanceError, setAdvanceError] = useState<string | null>(null)
+
   if (!open || !item) return null
+
+  const canAdvance = item.item_status === 'pending' || item.item_status === 'in_progress'
+
+  const advanceManually = async () => {
+    if (!canAdvance || advancing) return
+    setAdvancing(true)
+    setAdvanceError(null)
+    try {
+      const res = await workOrderItemApi.manualAdvance(item.id, machineCode)
+      if (!res.success) {
+        setAdvanceError(res.message || 'تعذر تقديم المرحلة')
+        return
+      }
+      await onAdvanced?.()
+    } catch {
+      setAdvanceError('تعذر تقديم المرحلة')
+    } finally {
+      setAdvancing(false)
+    }
+  }
 
   const stepDetails = getStepDetails(item)
   // Quantity card is full-width when step detail count is even — keeps grid balanced
@@ -265,7 +303,13 @@ export default function MachineItemDetailPanel({
             </div>
           </div>
           <div className="shrink-0 mt-0.5">
-            <StatusBadge status={item.item_status} />
+            {statusLabel ? (
+              <span className={cn('rounded-full px-2.5 py-1 text-xs font-semibold', statusClassName)}>
+                {statusLabel}
+              </span>
+            ) : (
+              <StatusBadge status={item.item_status} />
+            )}
           </div>
         </div>
       </div>
@@ -312,7 +356,8 @@ export default function MachineItemDetailPanel({
       </div>
 
       {/* ── Zone 3: Action bar (fixed, ~56px) ─────────────────────────────── */}
-      <div className="shrink-0 border-t border-border/50 p-4 flex items-center justify-between bg-muted/20">
+      <div className="shrink-0 border-t border-border/50 p-4 flex flex-col gap-2 bg-muted/20">
+        <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           {(item.item_status === 'pending' || item.item_status === 'in_progress') && (
             <>
@@ -320,9 +365,9 @@ export default function MachineItemDetailPanel({
               <span>
                 امسح{' '}
                 <span className="font-mono font-bold text-green-600 dark:text-green-400">
-                  PD-…
+                  {item.item_status === 'pending' ? 'PR-…' : 'PD-…'}
                 </span>{' '}
-                بعد انتهاء المرحلة
+                {item.item_status === 'pending' ? 'لبدء المرحلة' : 'بعد انتهاء المرحلة'}
               </span>
             </>
           )}
@@ -339,8 +384,22 @@ export default function MachineItemDetailPanel({
           )}
         </div>
         <span className="text-xs font-mono text-muted-foreground/60 shrink-0">
-          مرحلة {item.sort_order + 1}
+          مرحلة {stageNumber ?? item.sort_order + 1}
         </span>
+        </div>
+        {canAdvance ? (
+          <button
+            type="button"
+            onClick={() => {
+              void advanceManually()
+            }}
+            disabled={advancing}
+            className="inline-flex w-full items-center justify-center rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+          >
+            {advancing ? 'جاري التقديم…' : item.item_status === 'pending' ? 'تقدم يدوي — ابدأ المرحلة' : 'تقدم يدوي — أنهِ المرحلة'}
+          </button>
+        ) : null}
+        {advanceError ? <p className="text-xs text-red-600">{advanceError}</p> : null}
       </div>
     </div>
   )

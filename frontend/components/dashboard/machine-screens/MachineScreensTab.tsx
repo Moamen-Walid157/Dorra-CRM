@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import Link from 'next/link'
-import { ClipboardList, Maximize2, MonitorPlay } from 'lucide-react'
+import { ClipboardList, LayoutGrid, Maximize2, MonitorPlay } from 'lucide-react'
 import { machineApi } from '@/lib/api'
 import type { Machine, MachineWithSlots, MachineQueueItem, MachineSlot } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -242,9 +242,11 @@ export default function MachineScreensTab({
               ...cur,
               is_free: false,
               item_id: incoming.work_order_item_id ?? cur.item_id,
+              item_name: incoming.item_name ?? cur.item_name,
               item_status:
                 (incoming.item_status as MachineSlot['item_status']) ?? cur.item_status,
               work_order_id: incoming.work_order_id ?? cur.work_order_id,
+              invoice_number: incoming.invoice_number ?? cur.invoice_number,
             }
           }
         }
@@ -308,6 +310,18 @@ export default function MachineScreensTab({
               >
                 <ClipboardList className="h-4 w-4 ms-1" aria-hidden />
                 أوامر الشغل
+              </button>
+            )}
+            {showWorkOrders && (
+              <button
+                type="button"
+                onClick={() =>
+                  window.open('/machine-screens/work-orders/board', '_blank', 'noopener,noreferrer')
+                }
+                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 shadow-sm transition hover:bg-slate-50"
+              >
+                <LayoutGrid className="h-4 w-4 ms-1" aria-hidden />
+                لوحة التتبع
               </button>
             )}
             {showMonitoring && (
@@ -528,6 +542,16 @@ export default function MachineScreensTab({
               item={selectedItem}
               open={sheetOpen && !!selectedItem}
               machineStepType={machineDetail?.machine?.step_type ?? null}
+              machineCode={selectedMachine?.code ?? null}
+              onAdvanced={async () => {
+                await refreshMachineData()
+                setSelectedItem((current) => {
+                  if (!current) return current
+                  if (current.item_status === 'pending') return { ...current, item_status: 'in_progress' }
+                  if (current.item_status === 'in_progress') return { ...current, item_status: 'completed' }
+                  return current
+                })
+              }}
               onClose={() => {
                 setSheetOpen(false)
                 void refreshMachineData()

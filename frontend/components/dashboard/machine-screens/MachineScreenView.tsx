@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react'
 import type { RefObject } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { apiClient, machineApi } from '@/lib/api'
+import { apiClient, machineApi, workOrderItemApi } from '@/lib/api'
 import type { MachineWithSlots, MachineQueueItem, MachineSlot } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useMachineEvents, type MachineSseUpdate } from '@/hooks/use-machine-events'
@@ -60,6 +60,8 @@ export default function MachineScreenView({ machineCode }: MachineScreenViewProp
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [sseConnected, setSseConnected] = useState(false)
+  const [manualAdvancing, setManualAdvancing] = useState(false)
+  const [manualAdvanceError, setManualAdvanceError] = useState<string | null>(null)
 
   // ── Auth check ─────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -130,6 +132,31 @@ export default function MachineScreenView({ machineCode }: MachineScreenViewProp
       if (queueRes.success) setQueueItems(queueRes.data ?? [])
     } catch { /* best-effort */ }
   }, [machineCode, forbidden, authChecked])
+
+  const advanceSelectedManually = useCallback(async () => {
+    if (!selectedItem || manualAdvancing) return
+    if (selectedItem.item_status !== 'pending' && selectedItem.item_status !== 'in_progress') return
+    setManualAdvancing(true)
+    setManualAdvanceError(null)
+    try {
+      const res = await workOrderItemApi.manualAdvance(selectedItem.id, machineCode)
+      if (!res.success) {
+        setManualAdvanceError(res.message || 'تعذر تقديم المرحلة')
+        return
+      }
+      await refreshMachineData()
+      setSelectedItem((current) => {
+        if (!current || current.id !== selectedItem.id) return current
+        if (current.item_status === 'pending') return { ...current, item_status: 'in_progress' }
+        if (current.item_status === 'in_progress') return { ...current, item_status: 'completed' }
+        return current
+      })
+    } catch {
+      setManualAdvanceError('تعذر تقديم المرحلة')
+    } finally {
+      setManualAdvancing(false)
+    }
+  }, [machineCode, manualAdvancing, refreshMachineData, selectedItem])
 
   const tokenMatchesQueueItem = useCallback(
     (token: string, q: MachineQueueItem) => {
@@ -277,9 +304,11 @@ export default function MachineScreenView({ machineCode }: MachineScreenViewProp
               ...cur,
               is_free: false,
               item_id: incoming.work_order_item_id ?? cur.item_id,
+              item_name: incoming.item_name ?? cur.item_name,
               item_status:
                 (incoming.item_status as MachineSlot['item_status']) ?? cur.item_status,
               work_order_id: incoming.work_order_id ?? cur.work_order_id,
+              invoice_number: incoming.invoice_number ?? cur.invoice_number,
             }
           }
         }
@@ -421,7 +450,21 @@ export default function MachineScreenView({ machineCode }: MachineScreenViewProp
           tabIndex={0}
         />
         <span className="text-[10px] text-slate-400 hidden sm:inline">ماسح USB يعمل تلقائياً</span>
+        <button
+          type="button"
+          disabled={!selectedItem || (selectedItem.item_status !== 'pending' && selectedItem.item_status !== 'in_progress') || manualAdvancing}
+          onClick={() => {
+            void advanceSelectedManually()
+          }}
+          className="shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+          title={selectedItem ? 'تقديم الأيتم المختار من غير باركود' : 'اختار أيتم من القائمة الأول'}
+        >
+          {manualAdvancing ? 'جاري التقديم…' : 'تقدم يدوي'}
+        </button>
       </div>
+      {manualAdvanceError ? (
+        <p className="border-b border-red-100 bg-red-50 px-4 py-1.5 text-xs text-red-700 sm:px-6">{manualAdvanceError}</p>
+      ) : null}
 
       {/* ── Main row: content shrinks when detail panel is open (inline, no overlay) ─ */}
       <div className="flex min-h-0 w-full flex-1 overflow-hidden">
@@ -518,6 +561,16 @@ export default function MachineScreenView({ machineCode }: MachineScreenViewProp
               open={sheetOpen && !!selectedItem}
               detailRefreshing={itemDetailRefreshing}
               machineStepType={machineDetail?.machine?.step_type ?? null}
+              machineCode={machineCode}
+              onAdvanced={async () => {
+                await refreshMachineData()
+                setSelectedItem((current) => {
+                  if (!current) return current
+                  if (current.item_status === 'pending') return { ...current, item_status: 'in_progress' }
+                  if (current.item_status === 'in_progress') return { ...current, item_status: 'completed' }
+                  return current
+                })
+              }}
               onClose={() => {
                 setSheetOpen(false)
                 scanInputRef.current?.focus()

@@ -502,6 +502,9 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/pending', [WorkOrderController::class, 'pendingIndex']);
         Route::post('/', [WorkOrderController::class, 'store']);
         Route::post('/stock-check', [WorkOrderController::class, 'checkStock']);
+        Route::get('/tracking-board', [\App\Http\Controllers\WorkOrderTrackingBoardController::class, 'index']);
+        Route::post('/tracking-board/trees', [\App\Http\Controllers\WorkOrderTrackingBoardController::class, 'trees']);
+        Route::get('/{id}/tracking-board', [\App\Http\Controllers\WorkOrderTrackingBoardController::class, 'show'])->whereNumber('id');
         Route::post('/{workOrder}/register-production', [WorkOrderController::class, 'registerProduction']);
         Route::post('/{workOrder}/execute', [WorkOrderController::class, 'manualExecute']);
         Route::post('/{id}/pending-assign', [WorkOrderController::class, 'pendingAssign'])->whereNumber('id');
@@ -1077,6 +1080,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/work-orders/{workOrderId}/items', [WorkOrderItemController::class, 'index']);
     Route::get('/work-orders/{workOrderId}/items/by-machine/{machineId}', [WorkOrderItemController::class, 'byMachine']);
     Route::patch('/work-order-items/{item}/steps/{stepId}/complete', [WorkOrderItemController::class, 'completeStep']);
+    Route::post('/work-order-items/{item}/manual-advance', [\App\Http\Controllers\WorkOrderItemScanController::class, 'manualAdvance']);
     Route::patch('/work-order-items/{item}/force-status', [WorkOrderItemController::class, 'forceStatus']);
 
     // --- Main Inventory / مخزن التسليم ---

@@ -40,9 +40,11 @@ class MachineController extends Controller
                 'machineSlot:id,slot_label,machine_id',
                 'printerGroup:id,name',
             ])
+            ->orderByDesc('work_order_id')
             ->orderByRaw("FIELD(item_status, 'in_progress', 'pending')")
             ->orderBy('sort_order')
             ->get();
+        $activeItems = WorkOrderItem::withoutDuplicateSectionRows($activeItems);
 
         $completedToday = WorkOrderItem::query()
             ->forMachineScreen($machine)
@@ -233,9 +235,11 @@ class MachineController extends Controller
                 'workOrder.client:id,name',
                 'printerGroup:id,name',
             ])
+            ->orderByDesc('work_order_id')
             ->orderByRaw("FIELD(item_status, 'in_progress', 'pending')")
             ->orderBy('sort_order')
-            ->get()
+            ->get();
+        $items = WorkOrderItem::withoutDuplicateSectionRows($items)
             ->map(function ($item) {
                 $mainSlotLabel = null;
                 if ($item->workOrder && $item->workOrder->product_slot_reservations) {
@@ -313,9 +317,11 @@ class MachineController extends Controller
         $items = WorkOrderItem::query()
             ->forMachineScreen($machine)
             ->with(['workOrder:id,invoice_number'])
+            ->orderByDesc('work_order_id')
             ->orderBy('sort_order')
             ->orderBy('id')
-            ->get(['id', 'item_name', 'item_status', 'machine_slot_label', 'work_order_id', 'updated_at', 'process_steps'])
+            ->get(['id', 'item_name', 'item_status', 'machine_slot_label', 'work_order_id', 'updated_at', 'process_steps', 'stage_label', 'part_label', 'product_id']);
+        $items = WorkOrderItem::withoutDuplicateSectionRows($items)
             ->map(fn ($i) => [
                 'id'                 => $i->id,
                 'item_name'          => $i->item_name,
@@ -327,7 +333,10 @@ class MachineController extends Controller
             ])->values()->all();
 
         $slots = MachineInventorySlot::where('machine_id', $machine->id)
-            ->with(['workOrderItem:id,item_status'])
+            ->with([
+                'workOrderItem:id,item_name,item_status',
+                'workOrder:id,invoice_number',
+            ])
             ->get(['id', 'slot_label', 'work_order_id', 'work_order_item_id'])
             ->map(fn ($s) => [
                 'id'                 => $s->id,
@@ -335,6 +344,8 @@ class MachineController extends Controller
                 'is_free'            => $s->work_order_id === null,
                 'work_order_item_id' => $s->work_order_item_id,
                 'work_order_id'      => $s->work_order_id,
+                'invoice_number'     => $s->workOrder?->invoice_number,
+                'item_name'          => $s->workOrderItem?->item_name,
                 'item_status'        => $s->workOrderItem?->item_status,
             ])->values()->all();
 
@@ -384,7 +395,9 @@ class MachineController extends Controller
                     ->get([
                         'id', 'item_name', 'item_status', 'machine_slot_label',
                         'work_order_id', 'updated_at', 'process_steps',
+                        'stage_label', 'part_label', 'product_id',
                     ]);
+                $updatedItems = WorkOrderItem::withoutDuplicateSectionRows($updatedItems);
 
                 $updatedSlots = MachineInventorySlot::query()
                     ->where('machine_id', $machine->id)

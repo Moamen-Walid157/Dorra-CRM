@@ -54,6 +54,11 @@ class WorkOrderInventoryService
      */
     public static function itemProductionLaneKey(WorkOrderItem $item): string
     {
+        $fileLane = self::manualFileLaneKey($item);
+        if ($fileLane !== null) {
+            return $fileLane;
+        }
+
         $name = trim((string) ($item->item_name ?? ''));
         if ($name === '') {
             return '_';
@@ -93,6 +98,366 @@ class WorkOrderInventoryService
             }
         }
         return null;
+    }
+
+    /**
+     * ملف الشغل اليدوي: كل ملف مسار مستقل، حتى لو أمر الشغل فيه أكثر من ملف.
+     */
+    public static function manualFileLaneKey(WorkOrderItem $item): ?string
+    {
+        if ($item->product_id || WorkOrderItem::isCollectorItem($item)) {
+            return null;
+        }
+
+        $file = self::manualFileNameFromItem($item);
+
+        return $file !== null ? 'file:'.mb_strtolower($file, 'UTF-8') : null;
+    }
+
+    public static function manualFileNameFromItem(WorkOrderItem $item): ?string
+    {
+        foreach ([(string) ($item->part_label ?? ''), (string) ($item->item_name ?? '')] as $raw) {
+            $file = self::extractManualFileName($raw);
+            if ($file !== null) {
+                return $file;
+            }
+        }
+
+        return null;
+    }
+
+    public static function extractManualFileName(string $value): ?string
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return null;
+        }
+
+        $segments = preg_split('/\s+[—–-]\s+/u', $value) ?: [$value];
+        for ($i = count($segments) - 1; $i >= 0; $i--) {
+            $segment = trim((string) $segments[$i]);
+            if ($segment !== '' && preg_match('/\.[A-Za-z0-9]{2,5}$/', $segment)) {
+                return $segment;
+            }
+        }
+
+        return null;
+    }
+
+    public static function itemStageKey(WorkOrderItem $item): string
+    {
+        $stage = trim((string) ($item->stage_label ?? ''));
+        if ($stage === '') {
+            $stage = trim((string) ($item->item_name ?? ''));
+        }
+
+        return mb_strtolower($stage, 'UTF-8');
+    }
+
+    public static function manualSectionStageKey(WorkOrderItem $item): string
+    {
+        $stage = trim((string) ($item->stage_label ?? ''));
+        if ($stage !== '') {
+            return mb_strtolower($stage, 'UTF-8');
+        }
+
+        $name = trim((string) ($item->item_name ?? ''));
+        foreach ([' — ', ' – ', ' - '] as $sep) {
+            $pos = mb_strpos($name, $sep);
+            if ($pos !== false) {
+                return mb_strtolower(trim(mb_substr($name, 0, $pos)), 'UTF-8');
+            }
+        }
+
+        return mb_strtolower($name, 'UTF-8');
+    }
+
+    /**
+     * اسم بند الملف: المرحلة ثم اسم الملف، من غير تكرار اسم المرحلة داخل الجزء.
+     */
+    public static function manualFileDisplayName(string $sectionTitle, string $partLabel): string
+    {
+        $sectionTitle = trim($sectionTitle);
+        $partLabel = trim($partLabel);
+        $file = self::extractManualFileName($partLabel) ?? self::extractManualFileName($sectionTitle);
+
+        if ($file !== null && $sectionTitle !== '') {
+            return $sectionTitle.' — '.$file;
+        }
+
+        if ($partLabel !== '' && $partLabel !== $sectionTitle) {
+            return $sectionTitle.($sectionTitle !== '' ? ' — ' : '').$partLabel;
+        }
+
+        return $sectionTitle !== '' ? $sectionTitle : $partLabel;
+    }
+
+    /**
+     * وحدة الخانة على الماكينة: كل ملف خانة مستقلة، وكل جزء منتج خانة مستقلة.
+     */
+    public static function machineSlotUnitKey(WorkOrderItem $item): string
+    {
+        $fileLane = self::manualFileLaneKey($item);
+        if ($fileLane !== null) {
+            return $fileLane;
+        }
+
+        if ($item->product_id) {
+            return 'product:'.$item->product_id.':'.(int) ($item->product_line ?? 0).':'.(int) ($item->part_index ?? 0);
+        }
+
+        return 'item:'.$item->id;
+    }
+
+    /**
+     * بند القسم المكرر يتشال لما يبقى لنفس المرحلة بند باسم الملف.
+     */
+    public function dropDuplicateManualSectionItems(WorkOrder $workOrder): int
+    {
+        $items = WorkOrderItem::where('work_order_id', $workOrder->id)
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+
+        $fileStages = [];
+        foreach ($items as $item) {
+            if (WorkOrderItem::isCollectorItem($item)) {
+                continue;
+            }
+            if (self::extractManualFileName((string) $item->item_name) === null) {
+                continue;
+            }
+            $fileStages[self::manualSectionStageKey($item)] = true;
+        }
+
+        if ($fileStages === []) {
+            return 0;
+        }
+
+        $deleted = 0;
+        foreach ($items as $item) {
+            if (WorkOrderItem::isCollectorItem($item)) {
+                continue;
+            }
+            if (self::extractManualFileName((string) $item->item_name) !== null) {
+                continue;
+            }
+            if (str_contains((string) $item->item_name, '—')) {
+                continue;
+            }
+            if (! isset($fileStages[self::manualSectionStageKey($item)])) {
+                continue;
+            }
+
+            MachineInventorySlot::where('work_order_item_id', $item->id)->update([
+                'work_order_item_id' => null,
+            ]);
+            WorkOrderItem::where('unlocked_by_item_id', $item->id)->update([
+                'unlocked_by_item_id' => null,
+            ]);
+            $item->delete();
+            $deleted++;
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * يبقي بنداً واحداً لكل ملف في كل مرحلة.
+     */
+    public function collapseDuplicateManualFileItems(WorkOrder $workOrder): int
+    {
+        $items = WorkOrderItem::where('work_order_id', $workOrder->id)
+            ->orderBy('id')
+            ->get();
+
+        $groups = [];
+        foreach ($items as $item) {
+            if (WorkOrderItem::isCollectorItem($item)) {
+                continue;
+            }
+            $file = self::extractManualFileName((string) $item->item_name);
+            if ($file === null) {
+                continue;
+            }
+            $stage = mb_strtolower(trim((string) $item->item_name), 'UTF-8');
+            foreach ([' — ', ' – ', ' - '] as $sep) {
+                $pos = mb_strpos((string) $item->item_name, $sep);
+                if ($pos !== false) {
+                    $stage = mb_strtolower(trim(mb_substr((string) $item->item_name, 0, $pos)), 'UTF-8');
+                    break;
+                }
+            }
+            $groups[$stage.'|'.mb_strtolower($file, 'UTF-8')][] = $item;
+        }
+
+        $rank = ['completed' => 4, 'in_progress' => 3, 'pending' => 2, 'waiting' => 1];
+        $deleted = 0;
+
+        foreach ($groups as $group) {
+            if (count($group) < 2) {
+                continue;
+            }
+
+            usort($group, function (WorkOrderItem $a, WorkOrderItem $b) use ($rank) {
+                $stageA = self::extractManualFileName((string) ($a->stage_label ?? '')) === null ? 1 : 0;
+                $stageB = self::extractManualFileName((string) ($b->stage_label ?? '')) === null ? 1 : 0;
+                if ($stageA !== $stageB) {
+                    return $stageB <=> $stageA;
+                }
+                $rankA = $rank[$a->item_status] ?? 0;
+                $rankB = $rank[$b->item_status] ?? 0;
+                if ($rankA !== $rankB) {
+                    return $rankB <=> $rankA;
+                }
+
+                return $a->id <=> $b->id;
+            });
+
+            $keep = array_shift($group);
+            foreach ($group as $extra) {
+                if (($rank[$extra->item_status] ?? 0) > ($rank[$keep->item_status] ?? 0)) {
+                    $keep->item_status = $extra->item_status;
+                    $keep->save();
+                }
+                MachineInventorySlot::where('work_order_item_id', $extra->id)->update([
+                    'work_order_item_id' => $keep->id,
+                ]);
+                WorkOrderItem::where('unlocked_by_item_id', $extra->id)->update([
+                    'unlocked_by_item_id' => $keep->id,
+                ]);
+                $extra->delete();
+                $deleted++;
+            }
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * يحذف بقايا اسمها اسم ملف فقط بعد ما تتصلح بنود المراحل.
+     */
+    public function dropOrphanManualFileNameItems(WorkOrder $workOrder): int
+    {
+        $items = WorkOrderItem::where('work_order_id', $workOrder->id)->get();
+        $filesWithStages = [];
+        foreach ($items as $item) {
+            $file = self::extractManualFileName((string) $item->item_name);
+            if ($file === null) {
+                continue;
+            }
+            $prefix = trim((string) $item->item_name);
+            foreach ([' — ', ' – ', ' - '] as $sep) {
+                $pos = mb_strpos($prefix, $sep);
+                if ($pos !== false) {
+                    $prefix = trim(mb_substr($prefix, 0, $pos));
+                    break;
+                }
+            }
+            if (self::extractManualFileName($prefix) === null) {
+                $filesWithStages[mb_strtolower($file, 'UTF-8')] = true;
+            }
+        }
+
+        $deleted = 0;
+        foreach ($items as $item) {
+            if (WorkOrderItem::isCollectorItem($item)) {
+                continue;
+            }
+            $file = self::extractManualFileName((string) $item->item_name);
+            if ($file === null || ! isset($filesWithStages[mb_strtolower($file, 'UTF-8')])) {
+                continue;
+            }
+            $prefix = trim((string) $item->item_name);
+            foreach ([' — ', ' – ', ' - '] as $sep) {
+                $pos = mb_strpos($prefix, $sep);
+                if ($pos !== false) {
+                    $prefix = trim(mb_substr($prefix, 0, $pos));
+                    break;
+                }
+            }
+            if (self::extractManualFileName($prefix) === null && str_contains((string) $item->item_name, '—')) {
+                continue;
+            }
+
+            MachineInventorySlot::where('work_order_item_id', $item->id)->update([
+                'work_order_item_id' => null,
+            ]);
+            $item->delete();
+            $deleted++;
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * يصحّح الأسماء المكررة مثل «السلوفان — سلوفان — الملف».
+     */
+    public function renameDoubledManualStageItems(WorkOrder $workOrder): int
+    {
+        $renamed = 0;
+        $items = WorkOrderItem::where('work_order_id', $workOrder->id)->get();
+
+        foreach ($items as $item) {
+            if (WorkOrderItem::isCollectorItem($item)) {
+                continue;
+            }
+
+            $file = self::extractManualFileName((string) $item->item_name) ?? self::manualFileNameFromItem($item);
+            $stage = trim((string) ($item->stage_label ?? ''));
+            if ($stage === '' || self::extractManualFileName($stage) !== null) {
+                $stage = trim((string) $item->item_name);
+                foreach ([' — ', ' – ', ' - '] as $sep) {
+                    $pos = mb_strpos($stage, $sep);
+                    if ($pos !== false) {
+                        $stage = trim(mb_substr($stage, 0, $pos));
+                        break;
+                    }
+                }
+            }
+            if ($file === null || $stage === '' || self::extractManualFileName($stage) !== null) {
+                continue;
+            }
+
+            $clean = $stage.' — '.$file;
+            $partLabel = trim((string) ($item->part_label ?? ''));
+            $dirty = $item->item_name !== $clean || ($partLabel !== '' && $partLabel !== $file);
+            if (! $dirty) {
+                continue;
+            }
+
+            $item->item_name = $clean;
+            $item->part_label = $file;
+            $item->save();
+            $renamed++;
+        }
+
+        return $renamed;
+    }
+
+    /**
+     * بند القسم وبند «القسم — الملف» لنفس المرحلة لازم يتحركوا مع بعض.
+     *
+     * @return \Illuminate\Support\Collection<int, WorkOrderItem>
+     */
+    public static function sameManualStageItems(WorkOrderItem $item)
+    {
+        $lane = self::manualFileLaneKey($item);
+        if ($lane === null) {
+            return collect([$item]);
+        }
+
+        $stage = self::itemStageKey($item);
+
+        return WorkOrderItem::where('work_order_id', $item->work_order_id)
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get()
+            ->filter(function (WorkOrderItem $candidate) use ($lane, $stage) {
+                return self::manualFileLaneKey($candidate) === $lane
+                    && self::itemStageKey($candidate) === $stage;
+            })
+            ->values();
     }
 
     /**
@@ -247,8 +612,8 @@ class WorkOrderInventoryService
     }
 
     /**
-     * Reserve one machine slot per machine used by the work order, plus one main inventory slot.
-     * Called when the user clicks "بدأ التنفيذ".
+     * Reserve one machine slot per active file or part, plus one main inventory slot.
+     * Waiting later stages stay without a machine pocket until they become ready.
      *
      * @throws ValidationException
      */
@@ -257,94 +622,177 @@ class WorkOrderInventoryService
         DB::transaction(function () use ($workOrder) {
             $workOrder->refresh();
             $this->assignMachinesForPrinterGroupItems($workOrder);
+            $this->reserveMainInventorySlot($workOrder);
+            $this->syncActiveMachineSlots($workOrder);
+        });
+    }
 
-            $trackedItems = WorkOrderItem::where('work_order_id', $workOrder->id)
-                ->whereNotNull('machine_id')
-                ->whereNull('machine_slot_id')
-                ->orderBy('sort_order')
-                ->lockForUpdate()
-                ->get();
+    /**
+     * Give every pending or in-progress item its own machine pocket, grouped by file.
+     */
+    public function syncActiveMachineSlots(WorkOrder $workOrder): void
+    {
+        $workOrder->refresh();
 
-            if ($trackedItems->isEmpty()) {
-                return;
+        WorkOrderItem::where('work_order_id', $workOrder->id)
+            ->where('item_status', 'waiting')
+            ->whereNotNull('machine_slot_id')
+            ->update([
+                'machine_slot_id' => null,
+                'machine_slot_label' => null,
+            ]);
+
+        $activeItems = WorkOrderItem::where('work_order_id', $workOrder->id)
+            ->whereNotNull('machine_id')
+            ->whereIn('item_status', ['pending', 'in_progress'])
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        $lockedSlotIds = [];
+
+        foreach ($activeItems->groupBy(fn (WorkOrderItem $item) => $item->machine_id.'|'.self::machineSlotUnitKey($item)) as $group) {
+            /** @var \Illuminate\Support\Collection<int, WorkOrderItem> $group */
+            $anchor = $group->first(fn (WorkOrderItem $item) => $item->item_status === 'in_progress') ?? $group->first();
+            $machineId = (int) $anchor->machine_id;
+
+            $slot = null;
+            $existingSlotId = $group->pluck('machine_slot_id')->filter()->first();
+            if ($existingSlotId && ! in_array((int) $existingSlotId, $lockedSlotIds, true)) {
+                $candidate = MachineInventorySlot::where('id', $existingSlotId)->lockForUpdate()->first();
+                if ($candidate && (int) $candidate->work_order_id === (int) $workOrder->id) {
+                    $slot = $candidate;
+                }
             }
 
-            $lockedSlotIds = [];
-
-            foreach ($trackedItems as $item) {
-                $machineId = (int) $item->machine_id;
-
-                // One work order occupies one machine pocket, even when the invoice
-                // created both a section row and a file row for the same press.
+            if (! $slot) {
                 $slot = MachineInventorySlot::where('machine_id', $machineId)
                     ->where('work_order_id', $workOrder->id)
+                    ->where('work_order_item_id', $anchor->id)
+                    ->when($lockedSlotIds !== [], fn ($q) => $q->whereNotIn('id', $lockedSlotIds))
                     ->lockForUpdate()
                     ->first();
+            }
 
-                if (! $slot) {
-                    $slot = MachineInventorySlot::where('machine_id', $machineId)
-                        ->where('is_reserved', false)
-                        ->whereNull('work_order_id')
-                        ->when(! empty($lockedSlotIds), fn ($q) => $q->whereNotIn('id', $lockedSlotIds))
-                        ->lockForUpdate()
-                        ->first();
+            if (! $slot) {
+                $slot = MachineInventorySlot::where('machine_id', $machineId)
+                    ->where('is_reserved', false)
+                    ->whereNull('work_order_id')
+                    ->when($lockedSlotIds !== [], fn ($q) => $q->whereNotIn('id', $lockedSlotIds))
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->first();
+            }
+
+            if (! $slot) {
+                $machine = Machine::find($machineId);
+                $machineName = $machine ? $machine->name : "ID:{$machineId}";
+                if (! \App\Support\WorkOrderStockOverride::slotsAllowed()) {
+                    throw new \App\Exceptions\InsufficientInventorySlotsException("لا توجد خانات متاحة في مخزن {$machineName}");
                 }
+                \Illuminate\Support\Facades\Log::warning("WorkOrder {$workOrder->id}: started without a machine slot after confirmation.", [
+                    'machine_id' => $machineId,
+                    'user_id' => auth()->id(),
+                ]);
+                continue;
+            }
 
-                if (! $slot) {
-                    $machine = Machine::find($machineId);
-                    $machineName = $machine ? $machine->name : "ID:{$machineId}";
-                    if (! \App\Support\WorkOrderStockOverride::slotsAllowed()) {
-                        throw new \App\Exceptions\InsufficientInventorySlotsException("لا توجد خانات متاحة في مخزن {$machineName}");
-                    }
-                    \Illuminate\Support\Facades\Log::warning("WorkOrder {$workOrder->id}: started without a machine slot after confirmation.", [
-                        'machine_id' => $machineId,
-                        'user_id' => auth()->id(),
-                    ]);
-                    continue;
-                }
+            $lockedSlotIds[] = $slot->id;
 
-                $lockedSlotIds[] = $slot->id;
+            $slot->update([
+                'is_reserved'        => true,
+                'work_order_id'      => $workOrder->id,
+                'work_order_item_id' => $anchor->id,
+                'work_order_number'  => $workOrder->invoice_number,
+                'reserved_at'        => $slot->reserved_at ?? now(),
+                'released_at'        => null,
+            ]);
 
+            foreach ($group as $item) {
                 $item->machine_slot_id = $slot->id;
                 $item->machine_slot_label = $slot->slot_label;
                 $item->save();
-
-                if (! $slot->is_reserved || (int) $slot->work_order_id !== (int) $workOrder->id) {
-                    $slot->update([
-                        'is_reserved'        => true,
-                        'work_order_id'      => $workOrder->id,
-                        'work_order_item_id' => $item->id,
-                        'work_order_number'  => $workOrder->invoice_number,
-                        'reserved_at'        => now(),
-                        'released_at'        => null,
-                    ]);
-                }
             }
+        }
 
-            $mainExists = MainInventorySlot::where('work_order_id', $workOrder->id)->exists();
-            if (! $mainExists) {
-                $mainSlot = MainInventorySlot::where('is_reserved', false)
-                    ->lockForUpdate()
+        $this->releaseIdleMachineSlots((int) $workOrder->id);
+    }
+
+    /**
+     * Free a machine pocket when no pending or in-progress item still uses it.
+     */
+    public function releaseIdleMachineSlots(int $workOrderId): void
+    {
+        $slots = MachineInventorySlot::where('work_order_id', $workOrderId)->lockForUpdate()->get();
+
+        foreach ($slots as $slot) {
+            $stillUsed = WorkOrderItem::where('machine_slot_id', $slot->id)
+                ->where('work_order_id', $workOrderId)
+                ->whereIn('item_status', ['pending', 'in_progress'])
+                ->exists();
+
+            if ($stillUsed) {
+                $active = WorkOrderItem::where('machine_slot_id', $slot->id)
+                    ->where('work_order_id', $workOrderId)
+                    ->whereIn('item_status', ['pending', 'in_progress'])
+                    ->orderByRaw("CASE WHEN item_status = 'in_progress' THEN 0 ELSE 1 END")
+                    ->orderBy('id')
                     ->first();
-
-                if (! $mainSlot) {
-                    if (! \App\Support\WorkOrderStockOverride::slotsAllowed()) {
-                        throw new \App\Exceptions\InsufficientInventorySlotsException('لا توجد خانات متاحة في المخزن الرئيسي');
-                    }
-                    \Illuminate\Support\Facades\Log::warning("WorkOrder {$workOrder->id}: started without a main inventory slot after confirmation.", [
-                        'user_id' => auth()->id(),
-                    ]);
-                } else {
-                    $mainSlot->update([
-                        'is_reserved'       => true,
-                        'work_order_id'     => $workOrder->id,
-                        'work_order_number' => $workOrder->invoice_number,
-                        'reserved_at'       => now(),
-                        'released_at'       => null,
-                    ]);
+                if ($active && (int) $slot->work_order_item_id !== (int) $active->id) {
+                    $slot->work_order_item_id = $active->id;
+                    $slot->save();
                 }
+                continue;
             }
-        });
+
+            $slot->update([
+                'is_reserved'        => false,
+                'work_order_id'      => null,
+                'work_order_item_id' => null,
+                'work_order_number'  => null,
+                'reserved_at'        => null,
+                'released_at'        => now(),
+            ]);
+
+            WorkOrderItem::where('machine_slot_id', $slot->id)
+                ->where('work_order_id', $workOrderId)
+                ->update([
+                    'machine_slot_id'    => null,
+                    'machine_slot_label' => null,
+                ]);
+        }
+    }
+
+    private function reserveMainInventorySlot(WorkOrder $workOrder): void
+    {
+        $mainExists = MainInventorySlot::where('work_order_id', $workOrder->id)->exists();
+        if ($mainExists) {
+            return;
+        }
+
+        $mainSlot = MainInventorySlot::where('is_reserved', false)
+            ->lockForUpdate()
+            ->first();
+
+        if (! $mainSlot) {
+            if (! \App\Support\WorkOrderStockOverride::slotsAllowed()) {
+                throw new \App\Exceptions\InsufficientInventorySlotsException('لا توجد خانات متاحة في المخزن الرئيسي');
+            }
+            \Illuminate\Support\Facades\Log::warning("WorkOrder {$workOrder->id}: started without a main inventory slot after confirmation.", [
+                'user_id' => auth()->id(),
+            ]);
+
+            return;
+        }
+
+        $mainSlot->update([
+            'is_reserved'       => true,
+            'work_order_id'     => $workOrder->id,
+            'work_order_number' => $workOrder->invoice_number,
+            'reserved_at'       => now(),
+            'released_at'       => null,
+        ]);
     }
 
     /**
@@ -465,7 +913,7 @@ class WorkOrderInventoryService
 
         if (
             $printerGroupId === null &&
-            (str_contains($sectionTitle, 'الطباعة') && ! str_contains($sectionTitle, 'ماكينة'))
+            (str_contains($sectionTitle, 'طباعة') && ! str_contains($sectionTitle, 'ماكينة'))
         ) {
             foreach ($parts[0]['descriptionLines'] ?? [] as $line) {
                 if (($line['label'] ?? '') === 'ماكينة الطباعة' && ! empty($line['value'])) {
@@ -683,6 +1131,12 @@ class WorkOrderInventoryService
 
         $allInWo = WorkOrderItem::where('work_order_id', $woId)->get();
 
+        if (self::manualFileLaneKey($completedItem) !== null) {
+            $out = $this->unlockNextManualFileStage($completedItem, $allInWo, $lane);
+
+            return $this->refreshUnlockedSlotLabels($woId, $out);
+        }
+
         $sameLaneSameOrder = $allInWo->filter(function (WorkOrderItem $i) use ($lane, $slotOrder) {
             if (self::isQualityControlPartItem($i)) {
                 return false;
@@ -698,7 +1152,7 @@ class WorkOrderInventoryService
         if (! $allDone) {
             app(WorkOrderExecutionService::class)->tryUnlockCollectorIfReady($woId);
 
-            return [];
+            return $this->refreshUnlockedSlotLabels($woId, []);
         }
 
         $nextOrder = $allInWo
@@ -816,6 +1270,90 @@ class WorkOrderInventoryService
                         'invoice_number' => $invoiceNumber,
                     ];
                 }
+            }
+        }
+
+        app(WorkOrderExecutionService::class)->tryUnlockCollectorIfReady($woId);
+
+        return $this->refreshUnlockedSlotLabels($woId, $out);
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $out
+     * @return array<int, array<string, mixed>>
+     */
+    private function refreshUnlockedSlotLabels(int $woId, array $out): array
+    {
+        $workOrder = WorkOrder::find($woId);
+        if ($workOrder) {
+            $this->syncActiveMachineSlots($workOrder);
+        }
+
+        foreach ($out as $index => $row) {
+            $itemId = (int) ($row['id'] ?? 0);
+            if ($itemId <= 0) {
+                continue;
+            }
+            $fresh = WorkOrderItem::find($itemId);
+            if ($fresh) {
+                $out[$index]['machine_slot_label'] = $fresh->machine_slot_label;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * ملف يدوي: المرحلة التالية لنفس الملف فقط، بعد اكتمال كل بنود المرحلة الحالية.
+     *
+     * @param  \Illuminate\Support\Collection<int, WorkOrderItem>  $allInWo
+     * @return array<int, array<string, mixed>>
+     */
+    private function unlockNextManualFileStage(WorkOrderItem $completedItem, $allInWo, string $lane): array
+    {
+        $woId = (int) $completedItem->work_order_id;
+        $stage = self::itemStageKey($completedItem);
+        $laneItems = $allInWo->filter(function (WorkOrderItem $item) use ($lane) {
+            return ! WorkOrderItem::isCollectorItem($item)
+                && self::manualFileLaneKey($item) === $lane;
+        });
+
+        $stageDone = $laneItems
+            ->filter(fn (WorkOrderItem $item) => self::itemStageKey($item) === $stage)
+            ->every(fn (WorkOrderItem $item) => $item->item_status === 'completed');
+
+        if (! $stageDone) {
+            app(WorkOrderExecutionService::class)->tryUnlockCollectorIfReady($woId);
+
+            return [];
+        }
+
+        $nextStage = $laneItems
+            ->filter(fn (WorkOrderItem $item) => $item->item_status !== 'completed')
+            ->groupBy(fn (WorkOrderItem $item) => self::itemStageKey($item))
+            ->sortBy(fn ($group) => (int) $group->min('sort_order'))
+            ->keys()
+            ->first();
+
+        $out = [];
+        $invoiceNumber = $completedItem->workOrder?->invoice_number;
+        if ($nextStage !== null) {
+            foreach ($laneItems as $next) {
+                if (self::itemStageKey($next) !== $nextStage || $next->item_status !== 'waiting') {
+                    continue;
+                }
+                $next->item_status = 'pending';
+                $next->save();
+                $next->loadMissing('machine:id,name');
+                $out[] = [
+                    'id' => $next->id,
+                    'item_name' => $next->item_name,
+                    'machine_slot_label' => $next->machine_slot_label,
+                    'machine_name' => $next->machine?->name,
+                    'barcode_start' => $next->barcode_start,
+                    'barcode_done' => $next->barcode_done,
+                    'invoice_number' => $invoiceNumber,
+                ];
             }
         }
 
